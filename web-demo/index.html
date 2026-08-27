@@ -67,6 +67,12 @@
   .mapbox{position:relative; height:300px; border-radius:10px; overflow:hidden;
           border:1px solid #cfd4cf; margin-top:8px; background:#e7ece4; touch-action:none}
   .mapbox > svg{position:absolute; inset:0; width:100%; height:100%}
+  .tiles{position:absolute; inset:0; overflow:hidden; background:#20303a}
+  .tiles img{position:absolute; pointer-events:none; user-select:none}
+  .attrib{position:absolute; right:4px; bottom:2px; z-index:21; font-size:9.5px; color:#fff;
+          text-shadow:0 1px 2px rgba(0,0,0,.85); pointer-events:none}
+  .mtoggle.sat{left:96px}
+  .mtoggle.mun{top:46px}
   .mapbox .ovl{position:absolute; inset:0; overflow:hidden}
   .mk{position:absolute; width:15px; height:15px; border-radius:50% 50% 50% 0;
       transform:translate(-7px,-13px) rotate(-45deg); border:2px solid #fff;
@@ -241,9 +247,10 @@
         <div class="msg alerta" id="mForaArea">⚠ Coordenada fora da área da reserva — confira antes de continuar.</div>
         <div class="msg erro" id="mForaBrasil">✕ Coordenada fora do Brasil.</div>
       </div>
-      <details class="offbox">
+      <details class="offbox" open>
         <summary>USO OFFLINE</summary>
-        <button class="btn sec mini" id="btnBaixar">Baixar região p/ offline</button>
+        <button class="btn sec mini" id="btnBaixar">Baixar dados da região (vetores + CEPs)</button>
+        <button class="btn sec mini" id="btnTiles">Baixar satélite da região (tiles)</button>
         <div id="offProg"><i></i></div>
         <div id="offInfo">Verificando…</div>
       </details>
@@ -283,6 +290,7 @@
 </div>
 <div id="toast"></div>
 
+<script src="data.js"></script>
 <script>
 'use strict';
 const CORES = {REGISTRADA:'#2563eb', EM_ANALISE:'#d97706', VALIDADA:'#16a34a', REJEITADA:'#dc2626'};
@@ -292,6 +300,41 @@ const BRASIL = {latMin:-33.75, latMax:5.30, lngMin:-74.0, lngMax:-28.8};
 
 let base = null, pontos = [], ceps = [], areasNomeadas = [], bboxReserva = null;
 const LIMIAR_CEP_KM = 2;   // ADR-002: acima disso o CEP é "geral" e NÃO vira pin
+
+/* ===== Web Mercator (mesma matemática do Leaflet/flutter_map) ===== */
+const D2R = Math.PI/180, R2D = 180/Math.PI;
+const lon2wx = (lon, wp) => (lon + 180) / 360 * wp;
+const lat2wy = (lat, wp) => { const s = Math.sin(lat * D2R);
+  return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * wp; };
+const wx2lon = (x, wp) => x / wp * 360 - 180;
+const wy2lat = (y, wp) => { const n = Math.PI * (1 - 2 * y / wp);
+  return R2D * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n))); };
+
+/* ===== Basemap ArcGIS World Imagery (formato {z}/{y}/{x}, como no trabalho real) ===== */
+const TILE = {
+  size: 256, zMin: 3, zMax: 17,
+  url: (z, x, y) => (window.TILE_URL_TEMPLATE ||
+    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}')
+    .replace('{z}', z).replace('{y}', y).replace('{x}', x),
+};
+let satOn = true;   // basemap satélite ligado por padrão; cai para vetor se os tiles falharem
+let munOn = false;  // camada de limites municipais (API de Malhas IBGE v3, cache IndexedDB)
+let municipios = null;            // [{codarea, nome, bbox, rings}]
+// bbox aproximado por UF (lonMin,latMin,lonMax,latMax), ordenado por área — o 1º que
+// contiver o centro do mapa define a malha a baixar (na tríplice divisa vence o menor)
+const UF_BBOX = [
+  ['DF',-48.3,-16.1,-47.3,-15.5],['SE',-38.3,-11.6,-36.4,-9.5],['AL',-38.3,-10.5,-35.1,-8.8],
+  ['RJ',-44.9,-23.4,-40.9,-20.7],['ES',-41.9,-21.3,-39.6,-17.9],['RN',-38.6,-6.99,-34.9,-4.8],
+  ['PB',-38.8,-8.3,-34.8,-6.0],['SC',-53.9,-29.4,-48.3,-25.9],['PE',-41.4,-9.5,-34.8,-7.3],
+  ['CE',-41.4,-7.9,-37.2,-2.8],['AP',-54.9,-1.3,-49.8,4.4],['PR',-54.6,-26.7,-48.0,-22.5],
+  ['RS',-57.7,-33.8,-49.7,-27.0],['MS',-58.2,-24.1,-50.9,-17.1],['SP',-53.2,-25.4,-44.1,-19.7],
+  ['MA',-48.8,-10.3,-41.8,-1.0],['GO',-53.3,-19.5,-45.9,-12.4],['PI',-45.9,-10.9,-40.4,-2.7],
+  ['TO',-50.8,-13.5,-45.7,-5.1],['RO',-66.9,-13.7,-59.7,-7.9],['RR',-64.9,-1.6,-58.9,5.3],
+  ['AC',-74.0,-11.2,-66.6,-7.1],['BA',-46.7,-18.4,-37.3,-8.5],['MT',-61.7,-18.1,-50.2,-7.3],
+  ['MG',-51.1,-22.95,-39.8,-14.2],['PA',-58.9,-9.9,-46.0,2.6],['AM',-73.8,-9.9,-56.1,2.3],
+];
+const ufDoPonto = (lon, lat) =>
+  (UF_BBOX.find(u => lon >= u[1] && lat >= u[2] && lon <= u[3] && lat <= u[4]) || [])[0];
 let ativos = new Set(Object.keys(CORES));
 
 function toast(t){ const el=document.getElementById('toast'); el.textContent=t; el.style.display='block';
@@ -299,10 +342,15 @@ function toast(t){ const el=document.getElementById('toast'); el.textContent=t; 
 
 /* ===================== Motor de mapa (instanciável) ===================== */
 function MapEngine(wrap, opts){
+  const tilesEl = document.createElement('div'); tilesEl.className='tiles';
   const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
   const ovl = document.createElement('div'); ovl.className='ovl';
   const popup = document.createElement('div'); popup.className='popup';
-  wrap.appendChild(svg); wrap.appendChild(ovl); wrap.appendChild(popup);
+  const attrib = document.createElement('div'); attrib.className='attrib';
+  attrib.textContent = 'Imagens © Esri — World Imagery';
+  wrap.appendChild(tilesEl); wrap.appendChild(svg); wrap.appendChild(ovl);
+  wrap.appendChild(attrib); wrap.appendChild(popup);
+  const tileImgs = new Map();
 
   const ctl = document.createElement('div'); ctl.className='mctl';
   ctl.innerHTML = '<button data-a="in" title="Aproximar">+</button><button data-a="out" title="Afastar">−</button>';
@@ -327,17 +375,38 @@ function MapEngine(wrap, opts){
     t.onclick = () => { mostraAreas = !mostraAreas; t.classList.toggle('on', mostraAreas); render(); };
     wrap.appendChild(t);
   }
+  // Alternância de basemap (satélite ArcGIS / vetor) — estado global, sincroniza os dois mapas
+  const tSat = document.createElement('button');
+  tSat.className = 'mtoggle sat' + (satOn ? ' on' : ''); tSat.textContent = '🛰 Satélite';
+  tSat.onclick = () => { satOn = !satOn; document.querySelectorAll('.mtoggle.sat')
+    .forEach(b => b.classList.toggle('on', satOn)); ENGINES.forEach(m => m.render()); };
+  wrap.appendChild(tSat);
+  const tMun = document.createElement('button');
+  tMun.className = 'mtoggle mun'; tMun.textContent = '▦ Municípios';
+  tMun.onclick = () => alternaMunicipios(M);
+  wrap.appendChild(tMun);
 
   const M = { vw: {...(opts.vw || HOME)} };
   const W = () => wrap.clientWidth || 1, H = () => wrap.clientHeight || 1;
-  const kx = () => W() / M.vw.spanX;
-  const spanY = () => M.vw.spanX * H() / W() * 0.92;
-  const toScr = (lon, lat) => [ (lon - M.vw.cx) * kx() + W()/2, (M.vw.cy - lat) * (H()/spanY()) + H()/2 ];
-  const toGeo = (px, py) => [ (px - W()/2) / kx() + M.vw.cx, M.vw.cy - (py - H()/2) * spanY() / H() ];
+  const zoomF = () => Math.log2(360 / M.vw.spanX * W() / TILE.size);   // zoom fracionário Mercator
+  const worldPx = () => TILE.size * Math.pow(2, zoomF());
+  const toScr = (lon, lat) => { const wp = worldPx();
+    return [ lon2wx(lon, wp) - lon2wx(M.vw.cx, wp) + W()/2,
+             lat2wy(lat, wp) - lat2wy(M.vw.cy, wp) + H()/2 ]; };
+  const toGeo = (px, py) => { const wp = worldPx();
+    return [ wx2lon(lon2wx(M.vw.cx, wp) + px - W()/2, wp),
+             wy2lat(lat2wy(M.vw.cy, wp) + py - H()/2, wp) ]; };
 
   function desenhaBase(){
     if (!base) return;
-    const estilos = {
+    // Com satélite ligado, os polígonos viram overlay translúcido (a imagem aparece por baixo)
+    const estilos = satOn ? {
+      reserva:{fill:'none', stroke:'#f2f5ef', sw:2, dash:'8 5'},
+      mata:{fill:'rgba(11,122,75,.18)', stroke:'#7ee2b0', sw:1.6},
+      lago:{fill:'rgba(188,216,239,.35)', stroke:'#9fd0f0', sw:1.5},
+      rio:{fill:'none', stroke:'#9fd0f0', sw:2.2},
+      trilha:{fill:'none', stroke:'#e6c9a0', sw:1.5, dash:'5 5'},
+    } : {
       reserva:{fill:'#f2f5ef', stroke:'#7a8f7a', sw:2, dash:'8 5'},
       mata:{fill:'rgba(11,122,75,.16)', stroke:'#0b7a4b', sw:1.4},
       lago:{fill:'#bcd8ef', stroke:'#7fb2d9', sw:1.5},
@@ -355,9 +424,58 @@ function MapEngine(wrap, opts){
     }
     if (mostraAreas) for (const a of areasNomeadas){
       const c = toScr(a.cx, a.cy);
-      out += `<text x="${c[0]}" y="${c[1]}" font-size="10.5" font-weight="600" fill="#0b7a4b" text-anchor="middle">${a.nome}</text>`;
+      const cor = satOn ? '#eaffee' : '#0b7a4b';
+      out += `<text x="${c[0]}" y="${c[1]}" font-size="10.5" font-weight="600" fill="${cor}"` +
+             (satOn ? ' stroke="rgba(0,0,0,.6)" stroke-width="2" paint-order="stroke"' : '') +
+             ` text-anchor="middle">${a.nome}</text>`;
+    }
+    // Limites municipais IBGE (só o que intersecta o viewport — padrão de performance geo)
+    if (munOn && municipios){
+      const nw = toGeo(0, 0), se = toGeo(W(), H());
+      const corM = satOn ? 'rgba(255,255,255,.85)' : '#8a8f98';
+      for (const m of municipios){
+        if (m.bbox[2] < nw[0] || m.bbox[0] > se[0] || m.bbox[3] < se[1] || m.bbox[1] > nw[1]) continue;
+        for (const anel of m.rings){
+          const d = anel.map((p, i) => (i ? 'L' : 'M') + toScr(p[0], p[1]).map(v => v.toFixed(1)).join(',')).join(' ') + 'Z';
+          out += `<path d="${d}" fill="none" stroke="${corM}" stroke-width="1.1" stroke-dasharray="3 3"/>`;
+        }
+      }
     }
     svg.innerHTML = out;
+  }
+
+  // ===== Camada de tiles (Web Mercator {z}/{y}/{x}) — cache offline em IndexedDB =====
+  function renderTiles(){
+    if (!satOn){ tilesEl.style.display='none'; attrib.style.display='none';
+      for (const [k, img] of tileImgs){ img.remove(); } tileImgs.clear(); return; }
+    tilesEl.style.display='block'; attrib.style.display='block';
+    const zi = Math.max(TILE.zMin, Math.min(TILE.zMax, Math.round(zoomF())));
+    const escala2 = Math.pow(2, zoomF() - zi);
+    const wpI = TILE.size * Math.pow(2, zi);
+    const cwx = lon2wx(M.vw.cx, wpI), cwy = lat2wy(M.vw.cy, wpI);
+    const maxT = Math.pow(2, zi);
+    const x0 = Math.floor((cwx - (W()/2)/escala2) / TILE.size), x1 = Math.floor((cwx + (W()/2)/escala2) / TILE.size);
+    const y0 = Math.max(0, Math.floor((cwy - (H()/2)/escala2) / TILE.size));
+    const y1 = Math.min(maxT - 1, Math.floor((cwy + (H()/2)/escala2) / TILE.size));
+    const need = new Set();
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++){
+      const xn = ((x % maxT) + maxT) % maxT;
+      const key = zi + '/' + xn + '/' + y + '@' + x;   // @x separa cópias do antimeridiano
+      need.add(key);
+      let img = tileImgs.get(key);
+      if (!img){
+        img = document.createElement('img');
+        img.decoding = 'async'; img.loading = 'eager';
+        img.dataset.key = zi + '/' + xn + '/' + y;
+        img.onerror = () => { img.style.display = 'none'; };
+        tileImgs.set(key, img); tilesEl.appendChild(img);
+        tileSrc(zi, xn, y).then(src => { img.src = src; });
+      }
+      img.style.left = ((x * TILE.size - cwx) * escala2 + W()/2) + 'px';
+      img.style.top = ((y * TILE.size - cwy) * escala2 + H()/2) + 'px';
+      img.style.width = img.style.height = (TILE.size * escala2 + 0.5) + 'px';
+    }
+    for (const [k, img] of tileImgs) if (!need.has(k)){ img.remove(); tileImgs.delete(k); }
   }
 
   function desenhaMarcadores(){
@@ -423,7 +541,8 @@ function MapEngine(wrap, opts){
   // Escala estilo CNUC: razão 1:N + barra segmentada, snap 1-2-5 (mesma matemática web/mobile)
   function desenhaEscala(){
     if (!escalaEl) return;
-    const mpp = M.vw.spanX * 111320 * Math.cos(M.vw.cy * Math.PI/180) / W();  // metros/pixel
+    // fórmula Mercator do port web↔mobile: mpp = 40075016.686 · cos(lat) / 2^(zoom+8)
+    const mpp = 40075016.686 * Math.cos(M.vw.cy * Math.PI/180) / Math.pow(2, zoomF() + 8);
     const razao = Math.round(mpp * 3779.5275590551);                           // 1:N @96dpi
     const bruta = mpp * 120;
     const pot = Math.pow(10, Math.floor(Math.log10(bruta)));
@@ -437,7 +556,7 @@ function MapEngine(wrap, opts){
       `<div class="lb" style="width:${larg}px"><span>0</span><span>${fmt(dist/2)}</span><span>${fmt(dist)}</span></div>`;
   }
 
-  function render(){ desenhaBase(); desenhaMarcadores(); desenhaEscala(); }
+  function render(){ renderTiles(); desenhaBase(); desenhaMarcadores(); desenhaEscala(); }
 
   // Pan / pinch / wheel (pointer events unificados)
   const ptrs = new Map(); let drag=null, pinch=null;
@@ -465,7 +584,7 @@ function MapEngine(wrap, opts){
         const r=wrap.getBoundingClientRect();
         const mx=(a.x+b.x)/2-r.left, my=(a.y+b.y)/2-r.top;
         const alvo=toGeo(mx,my);
-        M.vw.spanX = Math.min(0.9, Math.max(0.01, pinch.span0 * pinch.d0 / d));
+        M.vw.spanX = Math.min(220, Math.max(0.0008, pinch.span0 * pinch.d0 / d));
         const novo=toGeo(mx,my);
         M.vw.cx += alvo[0]-novo[0]; M.vw.cy += alvo[1]-novo[1];
         popup.style.display='none'; render();
@@ -473,8 +592,9 @@ function MapEngine(wrap, opts){
     } else if (drag){
       if (Math.abs(e.clientX-drag.x)+Math.abs(e.clientY-drag.y) > 5) drag.m = true;
       if (drag.m){
-        M.vw.cx = drag.cx - (e.clientX-drag.x)/kx();
-        M.vw.cy = drag.cy + (e.clientY-drag.y)*spanY()/H();
+        const wp = worldPx();
+        M.vw.cx = wx2lon(lon2wx(drag.cx, wp) - (e.clientX - drag.x), wp);
+        M.vw.cy = wy2lat(Math.max(0, Math.min(wp, lat2wy(drag.cy, wp) - (e.clientY - drag.y))), wp);
         render();
       }
     }
@@ -489,7 +609,7 @@ function MapEngine(wrap, opts){
   });
   function zoom(f, px, py){
     const a = (px!==undefined) ? toGeo(px,py) : null;
-    M.vw.spanX = Math.min(0.9, Math.max(0.01, M.vw.spanX*f));
+    M.vw.spanX = Math.min(220, Math.max(0.0008, M.vw.spanX*f));
     if (a){ const n=toGeo(px,py); M.vw.cx+=a[0]-n[0]; M.vw.cy+=a[1]-n[1]; }
     popup.style.display='none'; render();
   }
@@ -499,7 +619,137 @@ function MapEngine(wrap, opts){
 
   M.render = render;
   M.centraliza = (lonlat, span) => { M.vw = {cx:lonlat[0], cy:lonlat[1], spanX: span || M.vw.spanX}; render(); };
+  M.viewport = () => ({ zi: Math.max(TILE.zMin, Math.min(TILE.zMax, Math.round(zoomF()))),
+                        nw: toGeo(0, 0), se: toGeo(W(), H()) });
+  ENGINES.push(M);
   return M;
+}
+const ENGINES = [];
+
+/* ===== Municípios ao vivo — API de Malhas IBGE v3 (cache em IndexedDB) ===== */
+async function alternaMunicipios(){
+  if (munOn){ munOn = false;
+    document.querySelectorAll('.mtoggle.mun').forEach(b => b.classList.remove('on'));
+    ENGINES.forEach(m => m.render()); return; }
+  if (!municipios){
+    const centro = ENGINES[0] ? [ENGINES[0].vw.cx, ENGINES[0].vw.cy] : [HOME.cx, HOME.cy];
+    const uf = ufDoPonto(centro[0], centro[1]);
+    if (!uf){ toast('Centro do mapa fora do Brasil — aproxime de uma UF.'); return; }
+    toast(`Carregando malha municipal do IBGE (${uf})…`);
+    try{ municipios = await carregaMalhaUF(uf); }
+    catch(e){ toast('IBGE indisponível: ' + e.message); return; }
+    toast(`${municipios.length} municípios de ${uf} carregados (IBGE).`);
+  }
+  munOn = true;
+  document.querySelectorAll('.mtoggle.mun').forEach(b => b.classList.add('on'));
+  ENGINES.forEach(m => m.render());
+}
+async function carregaMalhaUF(uf){
+  const db = await abreDB();
+  let malha = await idb(db, 'chunks', 'readonly', s => s.get('malha:' + uf)).catch(() => null);
+  let nomes = await idb(db, 'chunks', 'readonly', s => s.get('nomes:' + uf)).catch(() => null);
+  if (!malha){
+    const r = await fetch(`https://servicodados.ibge.gov.br/api/v3/malhas/estados/${uf}?formato=application/vnd.geo%2Bjson&intrarregiao=municipio&qualidade=minima`,
+      { headers: { accept: 'application/vnd.geo+json' } });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    malha = await r.text();
+    await idb(db, 'chunks', 'readwrite', s => s.put(malha, 'malha:' + uf)).catch(() => {});
+  }
+  if (!nomes){
+    const r = await fetch(`https://servicodados.ibge.gov.br/api/v1/localidades/estados/${uf}/municipios`);
+    nomes = r.ok ? await r.text() : '[]';
+    await idb(db, 'chunks', 'readwrite', s => s.put(nomes, 'nomes:' + uf)).catch(() => {});
+  }
+  const porCod = new Map(JSON.parse(nomes).map(m => [String(m.id), m.nome]));
+  return JSON.parse(malha).features.map(f => {
+    const rings = f.geometry.type === 'Polygon'
+      ? [f.geometry.coordinates[0]]
+      : f.geometry.coordinates.map(p => p[0]);       // MultiPolygon: anel externo de cada parte
+    let x0 = 180, y0 = 90, x1 = -180, y1 = -90;
+    for (const anel of rings) for (const p of anel){
+      if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
+      if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
+    }
+    const cod = String(f.properties.codarea || f.properties.CD_MUN || '');
+    return { cod, nome: porCod.get(cod) || cod, bbox: [x0, y0, x1, y1], rings };
+  });
+}
+function municipioDoPonto(lon, lat){
+  if (!municipios) return null;
+  for (const m of municipios){
+    if (lon < m.bbox[0] || lat < m.bbox[1] || lon > m.bbox[2] || lat > m.bbox[3]) continue;
+    for (const anel of m.rings) if (dentro(anel, lon, lat)) return m;
+  }
+  return null;
+}
+
+/* ===== Tiles offline: leitura (exibição) ===== */
+async function tileSrc(z, x, y){
+  try{
+    const db = await abreDB();
+    const blob = await idb(db, 'tiles', 'readonly', s => s.get(z + '/' + x + '/' + y));
+    if (blob) return URL.createObjectURL(blob);
+  }catch(_){}
+  return TILE.url(z, x, y);
+}
+
+/* ===== Módulo de download de tiles da região (estimativa → progresso → IndexedDB) ===== */
+function tilesDaRegiao(){
+  // tiles do viewport atual do mapa do formulário, no zoom atual e +1 (detalhe ao aproximar)
+  const { zi, nw, se } = mapSel.viewport();
+  const lista = [];
+  const zooms = [...new Set([Math.max(TILE.zMin, zi - 1), zi, Math.min(TILE.zMax, zi + 1)])];
+  for (const z of zooms){
+    const wp = TILE.size * Math.pow(2, z), maxT = Math.pow(2, z);
+    const x0 = Math.floor(lon2wx(nw[0], wp) / TILE.size), x1 = Math.floor(lon2wx(se[0], wp) / TILE.size);
+    const y0 = Math.max(0, Math.floor(lat2wy(nw[1], wp) / TILE.size));
+    const y1 = Math.min(maxT - 1, Math.floor(lat2wy(se[1], wp) / TILE.size));
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++)
+      lista.push({ z, x: ((x % maxT) + maxT) % maxT, y });
+  }
+  return [...new Map(lista.map(t => [t.z + '/' + t.x + '/' + t.y, t])).values()];
+}
+const LIMITE_TILES = 200;   // mesmo espírito do limite do serviço real (lá, 6.000)
+
+async function baixaTiles(){
+  const btn = $('btnTiles'), prog = $('offProg'), bar = prog.querySelector('i');
+  btn.disabled = true;
+  try{
+    let lista = tilesDaRegiao();
+    if (lista.length > LIMITE_TILES){ lista = lista.slice(0, LIMITE_TILES); }
+    $('offInfo').textContent = `Satélite: ${lista.length} tiles (~${(lista.length*15/1024).toFixed(1).replace('.', ',')} MB estimados)…`;
+    prog.style.display = 'block'; bar.style.width = '0%';
+    const db = await abreDB();
+    let feitos = 0, bytes = 0, erros = 0, pulados = 0;
+    const fila = [...lista];
+    const worker = async () => {                       // concorrência 3, retomável (pula existentes)
+      while (fila.length){
+        const t = fila.shift(); const chave = t.z + '/' + t.x + '/' + t.y;
+        try{
+          const jaTem = await idb(db, 'tiles', 'readonly', s => s.get(chave));
+          if (jaTem){ pulados++; }
+          else{
+            const r = await fetch(TILE.url(t.z, t.x, t.y));
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            const blob = await r.blob();
+            if (!blob.size) throw new Error('tile vazio');
+            await idb(db, 'tiles', 'readwrite', s => s.put(blob, chave));
+            bytes += blob.size;
+          }
+        }catch(_){ erros++; }
+        feitos++;
+        bar.style.width = Math.round(100 * feitos / lista.length) + '%';
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    prog.style.display = 'none';
+    const total = await idb(db, 'tiles', 'readonly', s => s.count());
+    $('offInfo').innerHTML = erros === lista.length
+      ? 'Falha ao baixar tiles — verifique a conexão.'
+      : `Satélite salvo: <b>${total} tiles</b> no aparelho · ${(bytes/1048576).toFixed(1).replace('.', ',')} MB novos` +
+        (pulados ? ` · ${pulados} já existiam` : '') + (erros ? ` · ${erros} falhas` : '') + ' ✓';
+  }catch(e){ prog.style.display = 'none'; $('offInfo').textContent = 'Falha: ' + e.message; }
+  btn.disabled = false;
 }
 
 /* ===================== Áreas nomeadas + geometria ===================== */
@@ -572,9 +822,14 @@ function aplicaCoord(lonlat, origem){
   }
   validaCoord();
   const nomes = areasDoPonto(lonlat[0], lonlat[1]);
-  $('areasBar').style.display = nomes.length?'block':'none';
-  $('areasT').textContent = nomes.length===1?'ÁREA IDENTIFICADA':`${nomes.length} ÁREAS IDENTIFICADAS`;
-  $('areasChips').innerHTML = nomes.map(n=>`<span class="chip">${n}</span>`).join('');
+  const mun = municipioDoPonto(lonlat[0], lonlat[1]);
+  const chips = [
+    ...nomes.map(n => `<span class="chip">${n}</span>`),
+    ...(mun ? [`<span class="chip" style="background:#e8f1f6;color:#0c4a6e;border-color:#b7d4e8">▦ ${mun.nome} · IBGE</span>`] : []),
+  ];
+  $('areasBar').style.display = chips.length?'block':'none';
+  $('areasT').textContent = (nomes.length + (mun?1:0)) === 1 ? 'ÁREA IDENTIFICADA' : 'ÁREAS IDENTIFICADAS';
+  $('areasChips').innerHTML = chips.join('');
   mapSel.render();
 }
 let debounceCoord = null;
@@ -603,12 +858,61 @@ $('tabCep').onclick = () => trocaBusca(true);
 $('tabArea').onclick = () => trocaBusca(false);
 
 function cepMsg(cls, html){ const m = $('cepMsg'); m.className = 'msg ' + cls; m.innerHTML = html; }
+// Cascata online (mesma anatomia do serviço real): BrasilAPI v2 → ViaCEP + Nominatim.
+// A regra do ADR-002 vale sempre: TODO resultado carrega o rótulo de origem e precisão.
+async function buscaCepOnline(dig, fmtCep){
+  cepMsg('', 'Buscando online…');
+  try{
+    const r = await fetch('https://brasilapi.com.br/api/cep/v2/' + dig);
+    if (r.ok){
+      const j = await r.json();
+      const co = j.location && j.location.coordinates;
+      if (co && co.latitude && co.longitude){
+        const lonlat = [parseFloat(co.longitude), parseFloat(co.latitude)];
+        aplicaCoord(lonlat, 'cep'); mapSel.centraliza(lonlat, 0.02);
+        cepMsg('ok', `✓ CEP ${fmtCep} · ${j.city}-${j.state} · origem: BrasilAPI · precisão de logradouro`);
+        return true;
+      }
+      // sem coordenada na BrasilAPI: cai para geocodificação do município
+      return await geocodaMunicipio(j.city, j.state, fmtCep);
+    }
+  }catch(_){}
+  try{
+    const r = await fetch('https://viacep.com.br/ws/' + dig + '/json/');
+    if (r.ok){
+      const j = await r.json();
+      if (!j.erro) return await geocodaMunicipio(j.localidade, j.uf, fmtCep);
+    }
+  }catch(_){}
+  cepMsg('erro', `✕ CEP ${fmtCep}: sem resposta dos serviços online.`);
+  return false;
+}
+async function geocodaMunicipio(cidade, uf, fmtCep){
+  try{
+    const q = encodeURIComponent(`${cidade}, ${uf}, Brasil`);
+    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${q}`);
+    const j = await r.json();
+    if (j.length){
+      const lonlat = [parseFloat(j[0].lon), parseFloat(j[0].lat)];
+      aplicaCoord(lonlat, 'cep'); mapSel.centraliza(lonlat, 0.12);
+      cepMsg('alerta', `⚠ CEP ${fmtCep} · ${cidade}-${uf} · origem: ViaCEP+Nominatim · precisão de MUNICÍPIO (centroide) — ajuste o pin no mapa.`);
+      return true;
+    }
+  }catch(_){}
+  cepMsg('erro', `✕ CEP ${fmtCep}: endereço encontrado, mas sem coordenadas.`);
+  return false;
+}
+
 function buscaCEP(){
   const dig = $('cepIn').value.replace(/\D/g, '');
   if (dig.length !== 8){ cepMsg('erro', '✕ Informe um CEP com 8 dígitos.'); return; }
   const c = ceps.find(x => x.cep === dig);
   const fmtCep = dig.slice(0,5) + '-' + dig.slice(5);
-  if (!c){ cepMsg('erro', `✕ CEP ${fmtCep} não encontrado na base offline.`); return; }
+  if (!c){
+    if (navigator.onLine){ buscaCepOnline(dig, fmtCep); }
+    else cepMsg('erro', `✕ CEP ${fmtCep} não encontrado na base offline (e sem rede para buscar online).`);
+    return;
+  }
   if (c.dispersao_km > LIMIAR_CEP_KM){
     // O caso que motivou o ADR-002: centroide de CEP geral não é um lugar — não crava pin.
     cepMsg('alerta', `⚠ CEP ${fmtCep} é geral do município — dispersão de ${c.dispersao_km.toLocaleString('pt-BR')} km entre ${c.n.toLocaleString('pt-BR')} endereços. Ponto NÃO marcado; toque no mapa para posicionar.`);
@@ -618,6 +922,7 @@ function buscaCEP(){
   mapSel.centraliza([c.lng, c.lat], 0.06);
   cepMsg('ok', `✓ CEP ${fmtCep} · precisão ±${c.dispersao_km.toLocaleString('pt-BR')} km · ${c.n.toLocaleString('pt-BR')} endereços · base offline`);
 }
+$('btnTiles').onclick = baixaTiles;
 $('cepBtn').onclick = buscaCEP;
 $('cepIn').addEventListener('keydown', e => { if (e.key === 'Enter') buscaCEP(); });
 $('areaSel').onchange = () => {
@@ -677,9 +982,12 @@ function montaFiltros(){
 }
 
 /* ===================== Offline (IndexedDB + chunks SHA-256) ===================== */
-const DB_NOME='geocampo', DB_V=1;
+const DB_NOME='geocampo', DB_V=2;
 const abreDB = () => new Promise((res,rej)=>{ const rq=indexedDB.open(DB_NOME,DB_V);
-  rq.onupgradeneeded=()=>{rq.result.createObjectStore('chunks');rq.result.createObjectStore('meta')};
+  rq.onupgradeneeded=()=>{ const d=rq.result;
+    if (!d.objectStoreNames.contains('chunks')) d.createObjectStore('chunks');
+    if (!d.objectStoreNames.contains('meta')) d.createObjectStore('meta');
+    if (!d.objectStoreNames.contains('tiles')) d.createObjectStore('tiles'); };
   rq.onsuccess=()=>res(rq.result); rq.onerror=()=>rej(rq.error); });
 const idb = (db,st,md,fn) => new Promise((res,rej)=>{ const tx=db.transaction(st,md);
   const rq=fn(tx.objectStore(st)); tx.oncomplete=()=>res(rq.result); tx.onerror=()=>rej(tx.error); });
@@ -759,6 +1067,10 @@ async function carrega(){
       base = off.base; pontos = off.pontos; ceps = off.ceps || [];
       $('fModo').innerHTML = '<b style="color:#b45309">DADOS DA REGIÃO OFFLINE</b>';
       toast('Sem rede: usando a região salva neste aparelho.');
+    } else if (window.DADOS_EMBUTIDOS){
+      // Último fallback: a demo NUNCA abre vazia (ex.: aberta via file://)
+      base = DADOS_EMBUTIDOS.base; pontos = DADOS_EMBUTIDOS.pontos.features; ceps = DADOS_EMBUTIDOS.ceps;
+      $('fModo').innerHTML = '<b style="color:#b45309">DADOS EMBUTIDOS</b>';
     } else { $('offInfo').textContent = 'Sem rede e sem região salva — baixe a região quando estiver online.'; return; }
   }
   // Domínio neutro da demo: tipos sintéticos para os pontos pré-existentes
@@ -775,7 +1087,14 @@ async function carrega(){
   mapSel.render(); mapFull.render();
 }
 carrega();
-estadoOffline();
+if (location.protocol === 'file:'){
+  // Aberta com dois cliques: mapa funciona (dados embutidos), mas PWA/offline não.
+  $('btnBaixar').disabled = true;
+  $('btnTiles').disabled = true;
+  $('offInfo').innerHTML = 'Aberto como arquivo local: o mapa funciona, mas PWA e modo offline exigem servidor — dê dois cliques em <b>testar.cmd</b> na raiz do projeto.';
+} else {
+  estadoOffline();
+}
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script>

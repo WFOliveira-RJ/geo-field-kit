@@ -1,41 +1,62 @@
 # Roadmap — geo-field-kit
 
-Portfólio de geolocalização offline-first. Referência ao projeto real sempre **anônima**
-("sistema de coleta em campo para órgão federal"). Dados: públicos (IBGE/SFB/CNEFE).
+Portfólio de geolocalização offline-first. Referência ao projeto real sempre **anônima**.
+Meta declarada pelo William: "exibir o mapa, pesquisar no mapa e CEP, com GeoJSON de
+glebas e municípios via APIs públicas — um diferencial para qualquer recrutador."
 
-## Sprint A — Identidade e dados reais (próxima)
+## Estado atual (v2, publicada)
 
-- Rebrand da `web-demo/` para domínio neutro de campo ("pontos de interesse" /
-  "ocorrências georreferenciadas") — hoje ela ainda carrega o tema nascentes (v0 herdada).
-- Rodar no Windows: `node tools/fetch_malhas.mjs AC` e plugar a malha municipal real
-  do Acre como camada vetorial na demo (toggle de camadas, filtro por viewport, zoom mínimo).
-- `tools/simplify_precision.mjs`: reduzir casas decimais e medir efeito no tamanho
-  (a tese do ADR-001).
+App GeoCampo: cadastro em etapas com mapa embutido, chips de área por polígono, pin,
+busca CEP offline com precisão rotulada (ADR-002), busca por área, escala KM (estilo CNUC),
+download de região com SHA-256 + IndexedDB, prova offline E2E (18 testes), fallback de
+dados embutidos (nunca abre vazia), `testar.cmd` para teste local sem servidor manual.
 
-**Pronto quando:** demo mostra camada IBGE real com toggle, offline, e o README tem o GIF novo.
+## Sprint MAPA REAL — ENTREGUE (exceto glebas SFB)
 
-## Sprint B — CEP com precisão rotulada (o coração do case)
+Feito e coberto por 27 testes E2E: projeção Web Mercator no motor; basemap ArcGIS World
+Imagery ({z}/{y}/{x}) com atribuição e toggle satélite/vetor; módulo de download de tiles
+da região (estimativa → progresso → concorrência 3 → retomada → IndexedDB) com exibição
+offline provada (tiles servidos como blob: sem rede); cascata de CEP online
+BrasilAPI → ViaCEP+Nominatim com origem/precisão rotuladas; municípios ao vivo pela API
+de Malhas IBGE v3 (cache IndexedDB, UF pelo centro do mapa, filtro por viewport) e chip
+do município do pin por point-in-polygon. PENDENTE: glebas SFB/CNFP (depende do download
+do dado na máquina do William) e vídeo definitivo com imagem real.
 
-- Baixar 1–2 municípios do CNEFE (AC) e rodar `analyze_cep_dispersion.mjs`.
-- Busca por CEP na demo consumindo `ceps-dispersao.json`: CEP confiável → pin rotulado;
-  CEP geral de município → aviso sem pin (ADR-002 em ação, visível).
-- Atualizar CASE-STUDY.md com os números reproduzidos (substituir os "~aproximados").
+## Sprint MAPA REAL (plano original, para referência)
 
-**Pronto quando:** vídeo mostra os dois comportamentos (pin rotulado × aviso honesto).
+1. **Projeção Web Mercator + camada de tiles raster** no motor próprio (~100 linhas, zero deps):
+   basemap **Esri World Imagery** com atribuição quando online; fallback automático para a
+   base vetorial offline. Alternância satélite/vetor.
+2. **Municípios ao vivo — API de Malhas IBGE v3** (`servicodados.ibge.gov.br/api/v3/malhas`),
+   GeoJSON direto no browser: camada de limites municipais com toggle, filtro por viewport,
+   zoom mínimo e cache em IndexedDB (o padrão do ADR-001, agora com dado real).
+3. **Glebas públicas federais (SFB/CNFP)**: script para baixar/simplificar na máquina do
+   William → asset versionado → camada verde/contorno + busca UF → município → gleba por
+   centroide (mesma anatomia do trabalho real).
+4. **CEP online em cascata com rótulo de origem**: BrasilAPI v2 (coordenadas) → ViaCEP +
+   Nominatim; offline permanece a base com dispersão (CNEFE). A UI sempre mostra DE ONDE
+   veio a coordenada e com QUE precisão.
+5. **"Mobile" = PWA no celular via GitHub Pages** (HTTPS): instalar, baixar região, desligar
+   a rede na trilha — o vídeo definitivo do LinkedIn é esse.
 
-## Sprint C — Glebas SFB/CNFP + busca
+**Pronto quando:** URL pública do Pages abre com satélite + municípios IBGE reais + busca
+CEP/gleba funcionando, e o mesmo app instalado num celular opera offline com vídeo gravado.
 
-- Obter glebas públicas federais (SFB/CNFP, dados abertos) para a UF de amostra.
-- Camada de glebas + busca por gleba com índice de centroides (UF → município → gleba).
+## Sprint CASE (na sequência)
 
-## Sprint D — Publicação
+- Rodar `analyze_cep_dispersion.mjs` sobre CNEFE real (1 município AC) e substituir os
+  números "~aproximados" do CASE-STUDY.md pelos medidos.
+- README bilíngue com GIF novo; ADR-00X no repo architecture-decisions; post LinkedIn
+  ("o CEP que dispersa 181 km").
 
-- README bilíngue, GIF mobile, GitHub Pages (HTTPS habilita o PWA de verdade no celular).
-- ADR-00X no repo `architecture-decisions` apontando para este kit.
-- Post LinkedIn: a história do CEP que dispersa 181 km (gancho forte, zero confidencial).
-- Revisão final de anonimato: nenhum nome de projeto/órgão/pessoa/URL interna.
+## Pendências operacionais
+
+- [ ] Correção do git: apagar `.git` da pasta-mãe; `--force` do nascentes-geo da pasta certa;
+      amend do geo-field-kit removendo PUBLICAR_PORTFOLIO.md (3 blocos já enviados).
+- [ ] Ativar GitHub Pages nos dois repos (Settings → Pages → main → root).
+- [ ] Fixar os 4 repos no perfil do GitHub.
 
 ## Relação com os outros repos
 
-- `nascentes-geo` permanece como está (demo PWA completa; origem do motor de mapa).
-- `geo-field-kit` é o flagship de geolocalização — é para ele que o LinkedIn aponta.
+`nascentes-geo` fica como está (origem do motor). `geo-field-kit` é o flagship —
+CV e LinkedIn apontam para ele.

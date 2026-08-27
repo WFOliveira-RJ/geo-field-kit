@@ -2,13 +2,18 @@
 
 ## 1. Subir a demo
 
+**Duplo clique em `testar.cmd`** na raiz do projeto (usa Node, que já está instalado —
+a máquina não tem Python). Ele sobe `http://localhost:8124` e abre o navegador.
+
+Ou manualmente:
+
 ```cmd
-cd /d D:\Desenvolvimento\Projetos\GItHub\geo-field-kit\web-demo
-python -m http.server 8123
+cd /d D:\Desenvolvimento\Projetos\GItHub\geo-field-kit
+node tools\serve.js web-demo 8124
 ```
 
-Abra `http://localhost:8123` no Chrome/Edge. (Service worker exige `localhost` ou HTTPS —
-abrir o arquivo direto com dois cliques NÃO funciona.)
+IMPORTANTE: abrir o `index.html` direto com dois cliques (file://) NÃO funciona —
+o navegador bloqueia o fetch dos dados e o service worker exige http/localhost ou HTTPS.
 
 ## 2. Testar o fluxo online
 

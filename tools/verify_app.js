@@ -15,6 +15,33 @@ const OUT = process.env.OUT_DIR || '/tmp/evid_app';
 
   const ctx = await browser.newContext({ ...devices['Pixel 7'] });
   const page = await ctx.newPage();
+
+  // Tiles ArcGIS mockados: PNG 1x1 servido localmente (o sandbox não alcança arcgisonline)
+  const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+  let tilesServidos = 0;
+  await ctx.route('**/World_Imagery/**', route => { tilesServidos++;
+    route.fulfill({ status: 200, contentType: 'image/png', body: PNG }); });
+  // API de Malhas IBGE mockada: 2 "municípios" MultiPolygon cobrindo a reserva fictícia
+  await ctx.route('**/servicodados.ibge.gov.br/api/v3/malhas/**', route => route.fulfill({
+    status: 200, contentType: 'application/vnd.geo+json',
+    body: JSON.stringify({ type: 'FeatureCollection', features: [
+      { type: 'Feature', properties: { codarea: '3302254' }, geometry: { type: 'MultiPolygon',
+        coordinates: [[[[-45.0, -22.6], [-44.8, -22.6], [-44.8, -22.2], [-45.0, -22.2], [-45.0, -22.6]]]] } },
+      { type: 'Feature', properties: { codarea: '3304557' }, geometry: { type: 'Polygon',
+        coordinates: [[[-44.8, -22.6], [-44.5, -22.6], [-44.5, -22.2], [-44.8, -22.2], [-44.8, -22.6]]] } },
+    ] }),
+  }));
+  await ctx.route('**/servicodados.ibge.gov.br/api/v1/localidades/**', route => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify([{ id: 3302254, nome: 'Itatiaia Fictícia' }, { id: 3304557, nome: 'Resende Fictícia' }]),
+  }));
+  // BrasilAPI mockada para o teste da cascata online
+  await ctx.route('**/brasilapi.com.br/api/cep/v2/20260142', route => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({ cep: '20260142', state: 'RJ', city: 'Rio de Janeiro',
+      location: { type: 'Point', coordinates: { longitude: '-43.2311', latitude: '-22.9187' } } }),
+  }));
+
   await page.goto(URL);
   await page.waitForFunction(() => window.mapSel === undefined || document.querySelector('#mapSel svg'));
   await page.waitForFunction(async () => (await navigator.serviceWorker.getRegistrations()).some(r => r.active));
@@ -47,6 +74,37 @@ const OUT = process.env.OUT_DIR || '/tmp/evid_app';
   await page.mouse.click(bb.x + bb.width * 0.5, bb.y + bb.height * 0.45);
   await page.waitForTimeout(200);
 
+  // Basemap satélite: tiles renderizados (mockados) + atribuição
+  await page.waitForTimeout(600);
+  const nImgs = await page.evaluate(() => document.querySelectorAll('#mapSel .tiles img').length);
+  ok(nImgs > 0 && tilesServidos > 0, `basemap satélite renderiza tiles Mercator (${nImgs} tiles no viewport)`);
+  ok(await page.isVisible('#mapSel .attrib'), 'atribuição Esri visível com satélite ligado');
+
+  // Módulo de download de tiles: recentra na reserva e baixa (estimativa → progresso → IndexedDB)
+  await page.fill('#fLat', '-22.392152'); await page.fill('#fLng', '-44.829687');
+  await page.waitForTimeout(800);
+  await page.click('#btnTiles');
+  await page.waitForFunction(() => /✓|Falha/.test(document.getElementById('offInfo').textContent), { timeout: 20000 });
+  const infoTiles = await page.textContent('#offInfo');
+  ok(/✓/.test(infoTiles), 'download de tiles concluído e salvo em IndexedDB: ' + infoTiles.trim());
+  const nIDB = await page.evaluate(() => new Promise(res => {
+    const rq = indexedDB.open('geocampo', 2);
+    rq.onsuccess = () => { const tx = rq.result.transaction('tiles', 'readonly');
+      const c = tx.objectStore('tiles').count(); c.onsuccess = () => res(c.result); };
+  }));
+  ok(nIDB > 0, `IndexedDB contém ${nIDB} tiles persistidos`);
+
+  // CEP real via cascata online (BrasilAPI mockada) → origem rotulada
+  await page.fill('#cepIn', '20260-142');
+  await page.click('#cepBtn');
+  await page.waitForFunction(() => /origem/.test(document.getElementById('cepMsg').textContent), { timeout: 5000 });
+  const online = await page.textContent('#cepMsg');
+  ok(/BrasilAPI/.test(online) && /logradouro/.test(online), 'CEP real resolve online com origem rotulada: ' + online.trim());
+  ok((await page.inputValue('#fLat')).startsWith('-22.9'), 'coordenadas reais aplicadas (Rio de Janeiro)');
+  // volta para a reserva digitando coordenadas (debounce recentraliza o mapa)
+  await page.fill('#fLat', '-22.392152'); await page.fill('#fLng', '-44.829687');
+  await page.waitForTimeout(800);
+
   // Escala KM (estilo CNUC): razão 1:N + barra + rótulos em m/km
   const esc = await page.textContent('#mapSel .escala');
   ok(/1:[\d.]+/.test(esc) && /(km|m)/.test(esc), 'escala KM presente no mapa: ' + esc.replace(/\s+/g, ' ').trim());
@@ -68,6 +126,17 @@ const OUT = process.env.OUT_DIR || '/tmp/evid_app';
   ok(/geral do município/.test(geral) && /NÃO marcado/.test(geral), 'CEP geral vira aviso e não crava pin (ADR-002)');
   ok(await page.inputValue('#fLat') === latCep, 'coordenada anterior preservada após CEP geral');
 
+  // Municípios IBGE ao vivo: toggle carrega a malha (mock) e o pin ganha chip de município
+  await page.click('#mapSel .mtoggle.mun');
+  await page.waitForFunction(() => document.querySelector('#mapSel .mtoggle.mun').classList.contains('on'), { timeout: 8000 });
+  const pathsMun = await page.evaluate(() => document.querySelectorAll('#mapSel svg path[stroke-dasharray="3 3"]').length);
+  ok(pathsMun > 0, `camada de municípios IBGE renderizada (${pathsMun} contornos no viewport)`);
+  const bbMun = await page.locator('#mapSel').boundingBox();
+  await page.mouse.click(bbMun.x + bbMun.width * 0.4, bbMun.y + bbMun.height * 0.5);
+  await page.waitForTimeout(300);
+  const chipsMun = await page.textContent('#areasChips');
+  ok(/IBGE/.test(chipsMun), 'pin identifica o município IBGE por point-in-polygon: ' + chipsMun.trim());
+
   // Busca por área → centraliza no centroide
   await page.click('#tabArea');
   await page.selectOption('#areaSel', { index: 1 });
@@ -75,8 +144,7 @@ const OUT = process.env.OUT_DIR || '/tmp/evid_app';
   ok(/centralizado/i.test(await page.textContent('#cepMsg')), 'busca por área centraliza o mapa');
   await page.click('#tabCep');
 
-  // Download offline com integridade
-  await page.click('details.offbox summary');
+  // Download offline com integridade (o details já abre expandido)
   await page.click('#btnBaixar');
   await page.waitForFunction(() => document.getElementById('offInfo').textContent.includes('íntegra'));
   ok(true, 'região baixada com integridade verificada');
@@ -94,7 +162,7 @@ const OUT = process.env.OUT_DIR || '/tmp/evid_app';
   ok(antes > 0, `aba Mapa renderiza os registros (${antes} marcadores/clusters)`);
   await page.screenshot({ path: OUT + '/3-mapa.png' });
 
-  // A PROVA OFFLINE
+  // A PROVA OFFLINE (agora incluindo tiles vindos do IndexedDB)
   await ctx.setOffline(true);
   await page.reload();
   await page.waitForFunction(() => document.querySelectorAll('#mapFull .mk,#mapFull .cluster,#mapSel svg path').length > 0, { timeout: 15000 }).catch(() => {});
@@ -106,6 +174,13 @@ const OUT = process.env.OUT_DIR || '/tmp/evid_app';
   ok(/OFFLINE/.test(modo), 'app sinaliza "DADOS DA REGIÃO OFFLINE"');
   const badge = (await page.textContent('#conStat')).trim();
   ok(badge === 'offline', 'badge de conexão mostra "offline"');
+  // aproxima um nível para cair na faixa de zoom baixada (zi−1..zi+1 do formulário)
+  await page.click('#mapFull .mctl button[data-a="in"]');
+  await page.waitForFunction(() => [...document.querySelectorAll('#mapFull .tiles img')]
+    .some(i => i.src.startsWith('blob:')), { timeout: 10000 }).catch(() => {});
+  const tilesOff = await page.evaluate(() => [...document.querySelectorAll('#mapFull .tiles img')]
+    .filter(i => i.src.startsWith('blob:')).length);
+  ok(tilesOff > 0, `OFFLINE: ${tilesOff} tiles servidos do IndexedDB (blob:) sem rede`);
   await page.screenshot({ path: OUT + '/4-offline.png' });
 
   await browser.close();
