@@ -244,8 +244,8 @@
           <input class="fc" id="fLat" placeholder="Latitude" inputmode="decimal">
           <input class="fc" id="fLng" placeholder="Longitude" inputmode="decimal">
         </div>
-        <div class="msg alerta" id="mForaArea">⚠ Coordenada fora da área da reserva — confira antes de continuar.</div>
-        <div class="msg erro" id="mForaBrasil">✕ Coordenada fora do Brasil.</div>
+        <div class="msg alerta" id="mForaArea" style="display:none">⚠ Coordenada fora da área da reserva — confira antes de continuar.</div>
+        <div class="msg erro" id="mForaBrasil" style="display:none">✕ Coordenada fora do Brasil.</div>
       </div>
       <details class="offbox" open>
         <summary>USO OFFLINE</summary>
@@ -810,7 +810,7 @@ function validaCoord(){
   const foraBr = tem && (lat<BRASIL.latMin||lat>BRASIL.latMax||lng<BRASIL.lngMin||lng>BRASIL.lngMax);
   const foraRes = tem && !foraBr && bboxReserva &&
     (lat<bboxReserva.latMin||lat>bboxReserva.latMax||lng<bboxReserva.lngMin||lng>bboxReserva.lngMax);
-  $('mForaBrasil').className = 'msg erro' + (foraBr?' erro':''); $('mForaBrasil').style.display = foraBr?'flex':'none';
+  $('mForaBrasil').style.display = foraBr?'flex':'none';
   $('mForaArea').style.display = foraRes?'flex':'none';
   return {tem, foraBr};
 }
