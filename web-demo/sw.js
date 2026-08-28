@@ -4,7 +4,7 @@
 // pelo próprio app ("Baixar região p/ offline"). Essa separação mantém o
 // shell sempre atualizável e o pacote de dados sob controle do usuário.
 
-const CACHE = 'nascentesgeo-shell-v1';
+const CACHE = 'geocampo-shell-v2';
 const SHELL = [
   './',
   './index.html',
@@ -14,7 +14,11 @@ const SHELL = [
 ];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // cache:'no-store' fura o cache HTTP do CDN (GitHub Pages usa max-age=600) —
+  // sem isso o shell "atualiza" para a própria versão velha e o app fica preso nela
+  e.waitUntil(caches.open(CACHE)
+    .then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'no-store' }))))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
@@ -33,7 +37,7 @@ self.addEventListener('fetch', e => {
   if (e.request.mode === 'navigate'){
     e.respondWith(
       caches.match('./index.html').then(hit => {
-        const rede = fetch(e.request).then(r => {
+        const rede = fetch(e.request, { cache: 'no-store' }).then(r => {
           if (r.ok) caches.open(CACHE).then(c => c.put('./index.html', r.clone()));
           return r;
         }).catch(() => hit);
