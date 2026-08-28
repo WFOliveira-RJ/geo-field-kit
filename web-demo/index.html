@@ -935,59 +935,87 @@ $('tabCep').onclick = () => trocaBusca(true);
 $('tabArea').onclick = () => trocaBusca(false);
 
 function cepMsg(cls, html){ const m = $('cepMsg'); m.className = 'msg ' + cls; m.innerHTML = html; }
-// Cascata online (mesma anatomia do serviço real): BrasilAPI v2 → ViaCEP + Nominatim.
-// A regra do ADR-002 vale sempre: TODO resultado carrega o rótulo de origem e precisão.
+// Cascata online HONESTA (ADR-002): o endereço vem da BrasilAPI/ViaCEP, mas a coordenada
+// é SEMPRE geocodificada no nível mais fino possível — primeiro o LOGRADOURO via OSM
+// (é isso que dá precisão de rua, como no sistema real); a coordenada "pronta" do
+// provedor de CEP é aproximada (com frequência o centroide do bairro/município) e por
+// isso só entra como fallback, rotulada como aproximada.
 async function buscaCepOnline(dig, fmtCep){
   cepMsg('', 'Buscando online…');
+  let addr = null;   // {rua, cidade, uf, prov:[lon,lat]|null}
   try{
     const r = await fetch('https://brasilapi.com.br/api/cep/v2/' + dig);
     if (r.ok){
       const j = await r.json();
       const co = j.location && j.location.coordinates;
-      if (co && co.latitude && co.longitude){
-        const lonlat = [parseFloat(co.longitude), parseFloat(co.latitude)];
-        aplicaCoord(lonlat, 'cep'); mapSel.centraliza(lonlat, 0.02);
-        cepMsg('ok', `✓ CEP ${fmtCep} · ${j.city}-${j.state} · origem: BrasilAPI · precisão de logradouro`);
-        return true;
+      addr = { rua: j.street || '', cidade: j.city, uf: j.state,
+               prov: (co && co.latitude && co.longitude)
+                 ? [parseFloat(co.longitude), parseFloat(co.latitude)] : null };
+    }
+  }catch(_){}
+  if (!addr){
+    try{
+      const r = await fetch('https://viacep.com.br/ws/' + dig + '/json/');
+      if (r.ok){
+        const j = await r.json();
+        if (!j.erro) addr = { rua: j.logradouro || '', cidade: j.localidade, uf: j.uf, prov: null };
       }
-      // sem coordenada na BrasilAPI: cai para geocodificação do município
-      return await geocodaMunicipio(j.city, j.state, fmtCep);
-    }
-  }catch(_){}
-  try{
-    const r = await fetch('https://viacep.com.br/ws/' + dig + '/json/');
-    if (r.ok){
-      const j = await r.json();
-      if (!j.erro) return await geocodaMunicipio(j.localidade, j.uf, fmtCep);
-    }
-  }catch(_){}
-  cepMsg('erro', `✕ CEP ${fmtCep}: sem resposta dos serviços online.`);
-  return false;
-}
-async function geocodaMunicipio(cidade, uf, fmtCep){
-  try{
-    const q = encodeURIComponent(`${cidade}, ${uf}, Brasil`);
-    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${q}`);
-    const j = await r.json();
-    if (j.length){
-      const lonlat = [parseFloat(j[0].lon), parseFloat(j[0].lat)];
-      aplicaCoord(lonlat, 'cep'); mapSel.centraliza(lonlat, 0.12);
-      cepMsg('alerta', `⚠ CEP ${fmtCep} · ${cidade}-${uf} · origem: ViaCEP+Nominatim · precisão de MUNICÍPIO (centroide) — ajuste o pin no mapa.`);
+    }catch(_){}
+  }
+  if (!addr){ cepMsg('erro', `✕ CEP ${fmtCep}: sem resposta dos serviços online.`); return false; }
+
+  // 1º) geocodificação do LOGRADOURO (OSM/Nominatim) — precisão de rua de verdade
+  if (addr.rua){
+    const p = await nominatim({ street: addr.rua, city: addr.cidade, state: addr.uf });
+    if (p){
+      aplicaCoord(p, 'cep'); mapSel.centraliza(p, 0.015);
+      cepMsg('ok', `✓ CEP ${fmtCep} · ${addr.rua}, ${addr.cidade}-${addr.uf} · origem: CEP + OSM · precisão de logradouro`);
       return true;
     }
+  }
+  // 2º) coordenada do provedor de CEP — aproximada; o rótulo não promete mais que isso
+  if (addr.prov){
+    aplicaCoord(addr.prov, 'cep'); mapSel.centraliza(addr.prov, 0.04);
+    cepMsg('alerta', `⚠ CEP ${fmtCep} · ${addr.cidade}-${addr.uf} · origem: BrasilAPI · coordenada APROXIMADA do provedor — confira e ajuste o pin.`);
+    return true;
+  }
+  // 3º) centroide do município — último recurso, sempre com alerta
+  return await geocodaMunicipio(addr.cidade, addr.uf, fmtCep);
+}
+async function nominatim(params){
+  try{
+    const ps = new URLSearchParams({ format:'json', limit:'1', countrycodes:'br', ...params });
+    const r = await fetch('https://nominatim.openstreetmap.org/search?' + ps);
+    const j = await r.json();
+    if (j.length) return [parseFloat(j[0].lon), parseFloat(j[0].lat)];
   }catch(_){}
+  return null;
+}
+async function geocodaMunicipio(cidade, uf, fmtCep){
+  const p = await nominatim({ q: `${cidade}, ${uf}, Brasil` });
+  if (p){
+    aplicaCoord(p, 'cep'); mapSel.centraliza(p, 0.12);
+    cepMsg('alerta', `⚠ CEP ${fmtCep} · ${cidade}-${uf} · origem: CEP + Nominatim · precisão de MUNICÍPIO (centroide) — ajuste o pin no mapa.`);
+    return true;
+  }
   cepMsg('erro', `✕ CEP ${fmtCep}: endereço encontrado, mas sem coordenadas.`);
   return false;
 }
 
-function buscaCEP(){
+async function buscaCEP(){
   const dig = $('cepIn').value.replace(/\D/g, '');
   if (dig.length !== 8){ cepMsg('erro', '✕ Informe um CEP com 8 dígitos.'); return; }
   const c = ceps.find(x => x.cep === dig);
   const fmtCep = dig.slice(0,5) + '-' + dig.slice(5);
+  // Com rede, o serviço online tem prioridade (precisão de logradouro);
+  // a base offline (medianas CNEFE) é o fallback de campo.
+  if (navigator.onLine){
+    if (await buscaCepOnline(dig, fmtCep)) return;
+  }
   if (!c){
-    if (navigator.onLine){ buscaCepOnline(dig, fmtCep); }
-    else cepMsg('erro', `✕ CEP ${fmtCep} não encontrado na base offline (e sem rede para buscar online).`);
+    cepMsg('erro', navigator.onLine
+      ? `✕ CEP ${fmtCep} não encontrado nos serviços online nem na base offline.`
+      : `✕ CEP ${fmtCep} não encontrado na base offline (e sem rede para buscar online).`);
     return;
   }
   if (c.dispersao_km > LIMIAR_CEP_KM){
