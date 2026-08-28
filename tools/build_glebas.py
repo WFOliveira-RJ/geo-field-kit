@@ -109,7 +109,7 @@ def main():
                 if not uteis:
                     continue
                 poligonos.append({
-                    'n': rec['nome'], 'uf': rec['uf'],
+                    'n': rec['nome'], 'uf': rec['uf'], 'm': rec['municipio'].title(),
                     'bbox': [round(v, 4) for v in bbox],
                     'aneis': [decima(a, MAX_PTS_ANEL) for _, a in uteis[:6]],
                 })

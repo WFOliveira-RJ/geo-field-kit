@@ -230,9 +230,14 @@
           <div class="bpanel" id="painelArea" style="display:none; flex-direction:column">
             <select class="fc" id="areaSel"><option value="">Área da reserva…</option></select>
             <div style="display:flex; gap:8px">
-              <select class="fc" id="glebaUf" style="flex:0 0 92px"><option value="">UF…</option></select>
-              <select class="fc" id="glebaSel" disabled><option value="">Gleba federal (CNFP/SFB)…</option></select>
+              <select class="fc" id="glebaUf" style="flex:0 0 80px"><option value="">UF…</option></select>
+              <select class="fc" id="glebaMun" disabled><option value="">Município…</option></select>
             </div>
+            <select class="fc" id="glebaSel" disabled><option value="">+ Adicionar gleba federal (CNFP/SFB)…</option></select>
+          </div>
+          <div class="areasbar" id="glebasBar" style="display:none">
+            <span class="t" id="glebasT">0 GLEBAS SELECIONADAS</span>
+            <div class="chips" id="glebasChips"></div>
           </div>
           <div class="msg" id="cepMsg"></div>
         </div>
@@ -269,6 +274,7 @@
         <div class="linha">Responsável: <b id="rResp">—</b></div>
         <div class="linha">Coordenadas: <b id="rCoord">—</b> (EPSG:4674)</div>
         <div class="linha">Área: <b id="rArea">—</b></div>
+        <div class="linha">Glebas vinculadas: <b id="rGlebas">—</b></div>
         <div class="linha">Data: <b id="rData">—</b></div>
       </div>
       <div class="hint"><span>ⓘ</span><span>Ao concluir, o registro entra no workflow de validação (Registrada → Em análise → Validada/Rejeitada) e aparece na aba Mapa.</span></div>
@@ -325,6 +331,9 @@ let satOn = true;   // basemap satélite ligado por padrão; cai para vetor se o
 let munOn = false;  // camada de limites municipais (API de Malhas IBGE v3, cache IndexedDB)
 let municipios = null;            // [{codarea, nome, bbox, rings}]
 let glebasIndex = [], glebasPoly = [];   // CNFP/SFB 2024 — glebas públicas federais (assets curados)
+let glebasSel = [];                      // seleção múltipla: [{g, cor}] — como no formulário real
+const PALETA_GLEBAS = ['#ffd166', '#06d6a0', '#4cc9f0', '#f28cb1', '#b5e48c', '#f8961e'];
+const chaveGleba = g => `${g.n}|${g.uf}|${g.m}`;
 // bbox aproximado por UF (lonMin,latMin,lonMax,latMax), ordenado por área — o 1º que
 // contiver o centro do mapa define a malha a baixar (na tríplice divisa vence o menor)
 const UF_BBOX = [
@@ -439,13 +448,17 @@ function MapEngine(wrap, opts){
       const nw2 = toGeo(0, 0), se2 = toGeo(W(), H());
       for (const g of glebasPoly){
         if (g.bbox[2] < nw2[0] || g.bbox[0] > se2[0] || g.bbox[3] < se2[1] || g.bbox[1] > nw2[1]) continue;
+        const sel = glebasSel.find(s => chaveGleba(s.g) === chaveGleba(g));
+        const fill = sel ? sel.cor + '59' : 'rgba(11,122,75,.18)';
+        const stroke = sel ? sel.cor : '#e05252';
+        const sw = sel ? 2.6 : 1.4;
         for (const anel of g.aneis){
           const d = anel.map((p, i) => (i ? 'L' : 'M') + toScr(p[0], p[1]).map(v => v.toFixed(1)).join(',')).join(' ') + 'Z';
-          out += `<path d="${d}" fill="rgba(11,122,75,.18)" stroke="#e05252" stroke-width="1.4"/>`;
+          out += `<path d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`;
         }
-        if (M.vw.spanX < 0.9){
+        if (M.vw.spanX < 0.9 || sel){
           const c = toScr((g.bbox[0]+g.bbox[2])/2, (g.bbox[1]+g.bbox[3])/2);
-          out += `<text x="${c[0]}" y="${c[1]}" font-size="10" font-weight="600" fill="#ffe9e6" stroke="rgba(0,0,0,.55)" stroke-width="2" paint-order="stroke" text-anchor="middle">${g.n}</text>`;
+          out += `<text x="${c[0]}" y="${c[1]}" font-size="10" font-weight="600" fill="${sel ? '#fff' : '#ffe9e6'}" stroke="rgba(0,0,0,.55)" stroke-width="2" paint-order="stroke" text-anchor="middle">${g.n}</text>`;
         }
       }
     }
@@ -958,25 +971,67 @@ $('areaSel').onchange = () => {
   const a = areasNomeadas.find(x => x.nome === $('areaSel').value);
   if (a){ mapSel.centraliza([a.cx, a.cy], 0.09); cepMsg('ok', `✓ Mapa centralizado em ${a.nome}.`); }
 };
-// Busca por gleba federal (CNFP/SFB): UF → gleba → salto para o centroide
-$('glebaUf').onchange = () => {
-  const uf = $('glebaUf').value, sel = $('glebaSel');
-  sel.innerHTML = '<option value="">Gleba federal (CNFP/SFB)…</option>';
-  const lista = glebasIndex.filter(g => g.uf === uf);
-  for (let i = 0; i < lista.length; i++){
+// Glebas federais (CNFP/SFB): UF → município → seleção MÚLTIPLA com chips coloridos,
+// como no formulário do sistema real de campo
+let glebasFiltradas = [];
+function montaGlebaSel(){
+  const uf = $('glebaUf').value, mun = $('glebaMun').value, sel = $('glebaSel');
+  glebasFiltradas = glebasIndex.filter(g => g.uf === uf && (!mun || g.m === mun));
+  sel.innerHTML = '<option value="">+ Adicionar gleba federal (CNFP/SFB)…</option>';
+  glebasFiltradas.forEach((g, i) => {
     const o = document.createElement('option');
-    o.value = String(i); o.textContent = `${lista[i].n} — ${lista[i].m}`;
+    o.value = String(i); o.textContent = mun ? g.n : `${g.n} — ${g.m}`;
     sel.appendChild(o);
+  });
+  sel.disabled = !glebasFiltradas.length;
+}
+$('glebaUf').onchange = () => {
+  const uf = $('glebaUf').value, mun = $('glebaMun');
+  mun.innerHTML = '<option value="">Município…</option>';
+  const lista = glebasIndex.filter(g => g.uf === uf);
+  for (const m of [...new Set(lista.map(g => g.m))].sort()){
+    const o = document.createElement('option'); o.value = m; o.textContent = m; mun.appendChild(o);
   }
-  sel.disabled = !lista.length;
+  mun.disabled = !lista.length;
+  montaGlebaSel();
   if (uf) cepMsg('ok', `✓ ${lista.length.toLocaleString('pt-BR')} glebas federais em ${uf} (CNFP/SFB 2024).`);
 };
+$('glebaMun').onchange = montaGlebaSel;
 $('glebaSel').onchange = () => {
-  const g = glebasIndex.filter(x => x.uf === $('glebaUf').value)[+$('glebaSel').value];
+  const g = glebasFiltradas[+$('glebaSel').value];
+  $('glebaSel').value = '';
   if (!g) return;
+  if (!glebasSel.some(s => chaveGleba(s.g) === chaveGleba(g))){
+    glebasSel.push({ g, cor: PALETA_GLEBAS[glebasSel.length % PALETA_GLEBAS.length] });
+    renderGlebasSel();
+  }
   mapSel.centraliza([g.cx, g.cy], 0.25);
   cepMsg('ok', `⬠ Gleba ${g.n} · ${g.m}-${g.uf} · ${g.ha.toLocaleString('pt-BR')} ha · fonte: CNFP/SFB 2024`);
 };
+function renderGlebasSel(){
+  const n = glebasSel.length;
+  $('glebasBar').style.display = n ? 'block' : 'none';
+  $('glebasT').textContent = n === 1 ? '1 GLEBA SELECIONADA' : `${n} GLEBAS SELECIONADAS`;
+  $('glebasChips').innerHTML = '';
+  for (const s of glebasSel){
+    const chip = document.createElement('span');
+    chip.className = 'chip';
+    chip.style.cssText = `background:${s.cor}33;border-color:${s.cor};color:#1f2937;cursor:pointer`;
+    chip.innerHTML = `<i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${s.cor};margin-right:5px"></i>${s.g.n} <b style="margin-left:6px;cursor:pointer">×</b>`;
+    chip.querySelector('b').onclick = ev => {                 // × remove a gleba da seleção
+      ev.stopPropagation();
+      glebasSel = glebasSel.filter(x => x !== s);
+      renderGlebasSel(); ENGINES.forEach(m => m.render());
+    };
+    chip.onclick = () => {                                    // chip → centraliza, destaca e aplica coordenada
+      mapSel.centraliza([s.g.cx, s.g.cy], 0.25);
+      aplicaCoord([s.g.cx, s.g.cy], 'gleba');
+      cepMsg('ok', `⬠ ${s.g.n} · ${s.g.m}-${s.g.uf} · centroide aplicado às coordenadas.`);
+    };
+    $('glebasChips').appendChild(chip);
+  }
+  ENGINES.forEach(m => m.render());
+}
 
 $('btnAvancar').onclick = () => {
   if (cad.etapa === 1){ if (!validaEtapa1()) { toast('Preencha os campos obrigatórios.'); return; } mostraEtapa(2); }
@@ -989,12 +1044,14 @@ $('btnAvancar').onclick = () => {
     $('rCoord').textContent = `${cad.coord[1].toFixed(6)}, ${cad.coord[0].toFixed(6)}`;
     const nomes = areasDoPonto(cad.coord[0], cad.coord[1]);
     $('rArea').textContent = nomes.join(', ') || 'fora das áreas mapeadas';
+    $('rGlebas').textContent = glebasSel.map(s => `${s.g.n} (${s.g.uf})`).join(', ') || '—';
     $('rData').textContent = new Date().toLocaleDateString('pt-BR');
     mostraEtapa(3);
   } else {
     pontos.push({type:'Feature', geometry:{type:'Point', coordinates:cad.coord},
       properties:{id:cad.proximoId++, nome:$('fNome').value.trim(), tipo:$('fTipo').value,
         status:'REGISTRADA', responsavel:$('fResp').value.trim()||'Você (demo)',
+        glebas: glebasSel.map(s => chaveGleba(s.g)),
         registradaEm:new Date().toISOString().slice(0,10)}});
     toast('Registro salvo — visível na aba Mapa.');
     $('fNome').value=''; $('fLat').value=''; $('fLng').value=''; cad.coord=null;

@@ -151,6 +151,24 @@ const OUT = process.env.OUT_DIR || '/tmp/evid_app';
   await page.waitForTimeout(400);
   const msgGleba = await page.textContent('#cepMsg');
   ok(/CNFP\/SFB 2024/.test(msgGleba) && /ha/.test(msgGleba), 'salto para a gleba com fonte citada: ' + msgGleba.trim());
+
+  // Seleção MÚLTIPLA com chips coloridos (anatomia do formulário real)
+  ok(/1 GLEBA SELECIONADA/.test(await page.textContent('#glebasT')), 'primeira gleba vira chip de seleção');
+  await page.selectOption('#glebaSel', { index: 2 });
+  await page.waitForTimeout(400);
+  ok(/2 GLEBAS SELECIONADAS/.test(await page.textContent('#glebasT')), 'segunda gleba: seleção múltipla ativa');
+  const corSel = await page.evaluate(() =>
+    document.querySelectorAll('#mapSel svg path[stroke="#ffd166"], #mapSel svg path[stroke="#06d6a0"]').length);
+  ok(corSel > 0, `glebas selecionadas destacadas no mapa com a cor do chip (${corSel} anéis coloridos)`);
+  // chip → centraliza + aplica coordenada do centroide
+  await page.click('#glebasChips .chip');
+  await page.waitForTimeout(400);
+  ok(/centroide aplicado/.test(await page.textContent('#cepMsg')), 'clique no chip aplica o centroide às coordenadas');
+  ok((await page.inputValue('#fLat')) !== '', 'coordenadas preenchidas pelo chip da gleba');
+  // × remove da seleção
+  await page.click('#glebasChips .chip b');
+  await page.waitForTimeout(300);
+  ok(/1 GLEBA SELECIONADA/.test(await page.textContent('#glebasT')), 'botão × remove a gleba da seleção');
   const pathsGleba = await page.evaluate(() => document.querySelectorAll('#mapSel svg path[stroke="#e05252"]').length);
   ok(pathsGleba > 0, `polígonos de glebas renderizados no Acre (${pathsGleba} anéis no viewport)`);
   const chipGleba = await page.evaluate(() => {
