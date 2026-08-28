@@ -35,12 +35,22 @@ const OUT = process.env.OUT_DIR || '/tmp/evid_app';
     status: 200, contentType: 'application/json',
     body: JSON.stringify([{ id: 3302254, nome: 'Itatiaia Fictícia' }, { id: 3304557, nome: 'Resende Fictícia' }]),
   }));
-  // BrasilAPI mockada para o teste da cascata online
+  // BrasilAPI mockada para o teste da cascata online (agora com street → geocodificação OSM)
   await ctx.route('**/brasilapi.com.br/api/cep/v2/20260142', route => route.fulfill({
     status: 200, contentType: 'application/json',
     body: JSON.stringify({ cep: '20260142', state: 'RJ', city: 'Rio de Janeiro',
+      neighborhood: 'Tijuca', street: 'Rua Conde de Bonfim',
       location: { type: 'Point', coordinates: { longitude: '-43.2311', latitude: '-22.9187' } } }),
   }));
+  // Nominatim mockado: devolve o ponto do logradouro (precisão de rua)
+  await ctx.route('**/nominatim.openstreetmap.org/search**', route => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify([{ lat: '-22.9249', lon: '-43.2278' }]),
+  }));
+  // Demais CEPs: serviços online indisponíveis (aborta rápido) → exercita o fallback offline
+  await ctx.route('**/brasilapi.com.br/api/cep/v2/27540001', route => route.abort());
+  await ctx.route('**/brasilapi.com.br/api/cep/v2/27540000', route => route.abort());
+  await ctx.route('**/viacep.com.br/**', route => route.abort());
 
   await page.goto(URL);
   await page.waitForFunction(() => window.mapSel === undefined || document.querySelector('#mapSel svg'));
@@ -99,8 +109,9 @@ const OUT = process.env.OUT_DIR || '/tmp/evid_app';
   await page.click('#cepBtn');
   await page.waitForFunction(() => /origem/.test(document.getElementById('cepMsg').textContent), { timeout: 5000 });
   const online = await page.textContent('#cepMsg');
-  ok(/BrasilAPI/.test(online) && /logradouro/.test(online), 'CEP real resolve online com origem rotulada: ' + online.trim());
-  ok((await page.inputValue('#fLat')).startsWith('-22.9'), 'coordenadas reais aplicadas (Rio de Janeiro)');
+  ok(/CEP \+ OSM/.test(online) && /logradouro/.test(online) && /Conde de Bonfim/.test(online),
+    'CEP online geocodifica o LOGRADOURO (OSM) com origem rotulada: ' + online.trim());
+  ok((await page.inputValue('#fLat')).startsWith('-22.924'), 'coordenada de RUA aplicada (não o centroide do provedor)');
   // volta para a reserva digitando coordenadas (debounce recentraliza o mapa)
   await page.fill('#fLat', '-22.392152'); await page.fill('#fLng', '-44.829687');
   await page.waitForTimeout(800);
@@ -112,7 +123,7 @@ const OUT = process.env.OUT_DIR || '/tmp/evid_app';
   // Busca por CEP confiável → pin rotulado com precisão
   await page.fill('#cepIn', '27540-001');
   await page.click('#cepBtn');
-  await page.waitForTimeout(200);
+  await page.waitForFunction(() => /precisão|✕/.test(document.getElementById('cepMsg').textContent), { timeout: 5000 });
   const okMsg = await page.textContent('#cepMsg');
   ok(/precisão ±/.test(okMsg), 'CEP confiável marca ponto com precisão rotulada: ' + okMsg.trim());
   const latCep = await page.inputValue('#fLat');
@@ -121,7 +132,7 @@ const OUT = process.env.OUT_DIR || '/tmp/evid_app';
   // CEP geral de município (dispersão 182 km) → aviso, SEM pin (ADR-002)
   await page.fill('#cepIn', '27540-000');
   await page.click('#cepBtn');
-  await page.waitForTimeout(200);
+  await page.waitForFunction(() => /geral|✕/.test(document.getElementById('cepMsg').textContent), { timeout: 5000 });
   const geral = await page.textContent('#cepMsg');
   ok(/geral do município/.test(geral) && /NÃO marcado/.test(geral), 'CEP geral vira aviso e não crava pin (ADR-002)');
   ok(await page.inputValue('#fLat') === latCep, 'coordenada anterior preservada após CEP geral');
