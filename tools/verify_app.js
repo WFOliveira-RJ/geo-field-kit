@@ -142,7 +142,29 @@ const OUT = process.env.OUT_DIR || '/tmp/evid_app';
   await page.selectOption('#areaSel', { index: 1 });
   await page.waitForTimeout(200);
   ok(/centralizado/i.test(await page.textContent('#cepMsg')), 'busca por área centraliza o mapa');
-  await page.click('#tabCep');
+
+  // Glebas federais CNFP/SFB (dados REAIS do asset): UF → gleba → centroide + camada + chip
+  await page.selectOption('#glebaUf', 'AC');
+  await page.waitForTimeout(200);
+  ok(/glebas federais em AC/.test(await page.textContent('#cepMsg')), 'índice de glebas por UF: ' + (await page.textContent('#cepMsg')).trim());
+  await page.selectOption('#glebaSel', { index: 1 });
+  await page.waitForTimeout(400);
+  const msgGleba = await page.textContent('#cepMsg');
+  ok(/CNFP\/SFB 2024/.test(msgGleba) && /ha/.test(msgGleba), 'salto para a gleba com fonte citada: ' + msgGleba.trim());
+  const pathsGleba = await page.evaluate(() => document.querySelectorAll('#mapSel svg path[stroke="#e05252"]').length);
+  ok(pathsGleba > 0, `polígonos de glebas renderizados no Acre (${pathsGleba} anéis no viewport)`);
+  const chipGleba = await page.evaluate(() => {
+    const g = glebasPoly.find(p => p.aneis[0].length > 10);
+    const a = g.aneis[0];
+    const cx = a.reduce((s, p) => s + p[0], 0) / a.length, cy = a.reduce((s, p) => s + p[1], 0) / a.length;
+    aplicaCoord([cx, cy], 'tap');
+    return document.getElementById('areasChips').textContent;
+  });
+  ok(/CNFP\/SFB/.test(chipGleba), 'pin dentro de gleba ganha chip: ' + chipGleba.trim().slice(0, 60));
+  // volta para a reserva para o restante do fluxo
+  await page.click('#tabCep'); await page.fill('#cepIn', '');
+  await page.fill('#fLat', '-22.392152'); await page.fill('#fLng', '-44.829687');
+  await page.waitForTimeout(800);
 
   // Download offline com integridade (o details já abre expandido)
   await page.click('#btnBaixar');

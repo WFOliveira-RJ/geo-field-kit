@@ -64,6 +64,13 @@ def main() -> None:
         chunks.append({"file": "ceps.json", "tipo": "ceps", "bytes": len(dados),
                        "sha256": hashlib.sha256(dados).hexdigest()})
 
+    for arq, tipo in (("glebas-index.json", "glebasIndex"), ("glebas-poly.json", "glebasPoly")):
+        src = WEB / arq
+        if src.exists():   # glebas CNFP/SFB também funcionam offline
+            dados = escreve(OUT / arq, json.loads(src.read_text(encoding="utf-8")))
+            chunks.append({"file": arq, "tipo": tipo, "bytes": len(dados),
+                           "sha256": hashlib.sha256(dados).hexdigest()})
+
     for (i, j), fs in sorted(celulas.items()):
         nome = f"n-{i}-{j}.json"
         dados = escreve(OUT / nome, {"type": "FeatureCollection", "features": fs})

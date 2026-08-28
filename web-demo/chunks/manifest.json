@@ -7,7 +7,7 @@
   -22.314328
  ],
  "grid": 3,
- "totalBytes": 30185,
+ "totalBytes": 643870,
  "chunks": [
   {
    "file": "base.json",
@@ -20,6 +20,18 @@
    "tipo": "ceps",
    "bytes": 1124,
    "sha256": "b45fb311a13765a89cb0da6a42242611b966128bbdaa6fc4a38bfb94900be523"
+  },
+  {
+   "file": "glebas-index.json",
+   "tipo": "glebasIndex",
+   "bytes": 233856,
+   "sha256": "e3693ed21f0efcddbeac5294c36cf1f8ed19d6399ba2449d32f048f6cc758352"
+  },
+  {
+   "file": "glebas-poly.json",
+   "tipo": "glebasPoly",
+   "bytes": 379829,
+   "sha256": "1305d2552b5f29f46b73a4ff6cb98d8f84c9460b75086a786a05c17be3082b83"
   },
   {
    "file": "n-0-0.json",

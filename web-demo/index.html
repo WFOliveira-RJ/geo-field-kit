@@ -227,8 +227,12 @@
             <input class="fc" id="cepIn" placeholder="27540-001" inputmode="numeric" maxlength="9">
             <button class="btn pri" id="cepBtn" type="button">Buscar</button>
           </div>
-          <div class="bpanel" id="painelArea" style="display:none">
-            <select class="fc" id="areaSel"><option value="">Selecione a área…</option></select>
+          <div class="bpanel" id="painelArea" style="display:none; flex-direction:column">
+            <select class="fc" id="areaSel"><option value="">Área da reserva…</option></select>
+            <div style="display:flex; gap:8px">
+              <select class="fc" id="glebaUf" style="flex:0 0 92px"><option value="">UF…</option></select>
+              <select class="fc" id="glebaSel" disabled><option value="">Gleba federal (CNFP/SFB)…</option></select>
+            </div>
           </div>
           <div class="msg" id="cepMsg"></div>
         </div>
@@ -320,6 +324,7 @@ const TILE = {
 let satOn = true;   // basemap satélite ligado por padrão; cai para vetor se os tiles falharem
 let munOn = false;  // camada de limites municipais (API de Malhas IBGE v3, cache IndexedDB)
 let municipios = null;            // [{codarea, nome, bbox, rings}]
+let glebasIndex = [], glebasPoly = [];   // CNFP/SFB 2024 — glebas públicas federais (assets curados)
 // bbox aproximado por UF (lonMin,latMin,lonMax,latMax), ordenado por área — o 1º que
 // contiver o centro do mapa define a malha a baixar (na tríplice divisa vence o menor)
 const UF_BBOX = [
@@ -428,6 +433,21 @@ function MapEngine(wrap, opts){
       out += `<text x="${c[0]}" y="${c[1]}" font-size="10.5" font-weight="600" fill="${cor}"` +
              (satOn ? ' stroke="rgba(0,0,0,.6)" stroke-width="2" paint-order="stroke"' : '') +
              ` text-anchor="middle">${a.nome}</text>`;
+    }
+    // Glebas públicas federais (CNFP/SFB 2024): verde translúcido + contorno vermelho
+    if (glebasPoly.length){
+      const nw2 = toGeo(0, 0), se2 = toGeo(W(), H());
+      for (const g of glebasPoly){
+        if (g.bbox[2] < nw2[0] || g.bbox[0] > se2[0] || g.bbox[3] < se2[1] || g.bbox[1] > nw2[1]) continue;
+        for (const anel of g.aneis){
+          const d = anel.map((p, i) => (i ? 'L' : 'M') + toScr(p[0], p[1]).map(v => v.toFixed(1)).join(',')).join(' ') + 'Z';
+          out += `<path d="${d}" fill="rgba(11,122,75,.18)" stroke="#e05252" stroke-width="1.4"/>`;
+        }
+        if (M.vw.spanX < 0.9){
+          const c = toScr((g.bbox[0]+g.bbox[2])/2, (g.bbox[1]+g.bbox[3])/2);
+          out += `<text x="${c[0]}" y="${c[1]}" font-size="10" font-weight="600" fill="#ffe9e6" stroke="rgba(0,0,0,.55)" stroke-width="2" paint-order="stroke" text-anchor="middle">${g.n}</text>`;
+        }
+      }
     }
     // Limites municipais IBGE (só o que intersecta o viewport — padrão de performance geo)
     if (munOn && municipios){
@@ -674,6 +694,13 @@ async function carregaMalhaUF(uf){
     return { cod, nome: porCod.get(cod) || cod, bbox: [x0, y0, x1, y1], rings };
   });
 }
+function glebaDoPonto(lon, lat){
+  for (const g of glebasPoly){
+    if (lon < g.bbox[0] || lat < g.bbox[1] || lon > g.bbox[2] || lat > g.bbox[3]) continue;
+    for (const anel of g.aneis) if (dentro(anel, lon, lat)) return g;
+  }
+  return null;
+}
 function municipioDoPonto(lon, lat){
   if (!municipios) return null;
   for (const m of municipios){
@@ -823,8 +850,10 @@ function aplicaCoord(lonlat, origem){
   validaCoord();
   const nomes = areasDoPonto(lonlat[0], lonlat[1]);
   const mun = municipioDoPonto(lonlat[0], lonlat[1]);
+  const gle = glebaDoPonto(lonlat[0], lonlat[1]);
   const chips = [
     ...nomes.map(n => `<span class="chip">${n}</span>`),
+    ...(gle ? [`<span class="chip" style="background:#fdeeec;color:#9a3324;border-color:#efc4bd">⬠ Gleba ${gle.n} · CNFP/SFB</span>`] : []),
     ...(mun ? [`<span class="chip" style="background:#e8f1f6;color:#0c4a6e;border-color:#b7d4e8">▦ ${mun.nome} · IBGE</span>`] : []),
   ];
   $('areasBar').style.display = chips.length?'block':'none';
@@ -929,6 +958,25 @@ $('areaSel').onchange = () => {
   const a = areasNomeadas.find(x => x.nome === $('areaSel').value);
   if (a){ mapSel.centraliza([a.cx, a.cy], 0.09); cepMsg('ok', `✓ Mapa centralizado em ${a.nome}.`); }
 };
+// Busca por gleba federal (CNFP/SFB): UF → gleba → salto para o centroide
+$('glebaUf').onchange = () => {
+  const uf = $('glebaUf').value, sel = $('glebaSel');
+  sel.innerHTML = '<option value="">Gleba federal (CNFP/SFB)…</option>';
+  const lista = glebasIndex.filter(g => g.uf === uf);
+  for (let i = 0; i < lista.length; i++){
+    const o = document.createElement('option');
+    o.value = String(i); o.textContent = `${lista[i].n} — ${lista[i].m}`;
+    sel.appendChild(o);
+  }
+  sel.disabled = !lista.length;
+  if (uf) cepMsg('ok', `✓ ${lista.length.toLocaleString('pt-BR')} glebas federais em ${uf} (CNFP/SFB 2024).`);
+};
+$('glebaSel').onchange = () => {
+  const g = glebasIndex.filter(x => x.uf === $('glebaUf').value)[+$('glebaSel').value];
+  if (!g) return;
+  mapSel.centraliza([g.cx, g.cy], 0.25);
+  cepMsg('ok', `⬠ Gleba ${g.n} · ${g.m}-${g.uf} · ${g.ha.toLocaleString('pt-BR')} ha · fonte: CNFP/SFB 2024`);
+};
 
 $('btnAvancar').onclick = () => {
   if (cad.etapa === 1){ if (!validaEtapa1()) { toast('Preencha os campos obrigatórios.'); return; } mostraEtapa(2); }
@@ -1032,16 +1080,18 @@ async function lerRegiaoOffline(){
   const db = await abreDB();
   const meta = await idb(db,'meta','readonly',s=>s.get('regiao'));
   if (!meta) return null;
-  const feats = []; let baseOff = null, cepsOff = [];
+  const feats = []; let baseOff = null, cepsOff = [], giOff = [], gpOff = [];
   for (const c of meta.manifest.chunks){
     const txt = await idb(db,'chunks','readonly',s=>s.get(c.file));
     if (!txt) return null;
     const j = JSON.parse(txt);
     if (c.tipo === 'base') baseOff = j;
     else if (c.tipo === 'ceps') cepsOff = j;
+    else if (c.tipo === 'glebasIndex') giOff = j;
+    else if (c.tipo === 'glebasPoly') gpOff = j;
     else feats.push(...j.features);
   }
-  return {base: baseOff, pontos: feats, ceps: cepsOff};
+  return {base: baseOff, pontos: feats, ceps: cepsOff, glebasIndex: giOff, glebasPoly: gpOff};
 }
 
 /* ===================== Conexão ===================== */
@@ -1061,10 +1111,14 @@ async function carrega(){
       [fetch('base-cartografica.json',{cache:'no-store'}), fetch('nascentes.json',{cache:'no-store'}), fetch('ceps.json',{cache:'no-store'})]
         .map(p => p.then(r => { if (!r.ok) throw new Error('HTTP '+r.status); return r.json(); })));
     base = b; pontos = n.features; ceps = c;
+    // glebas CNFP/SFB: opcionais (a demo funciona sem elas)
+    try{ glebasIndex = await (await fetch('glebas-index.json')).json(); }catch(_){}
+    try{ glebasPoly = await (await fetch('glebas-poly.json')).json(); }catch(_){}
   }catch(e){
     const off = await lerRegiaoOffline().catch(()=>null);
     if (off && off.base){
       base = off.base; pontos = off.pontos; ceps = off.ceps || [];
+      glebasIndex = off.glebasIndex || []; glebasPoly = off.glebasPoly || [];
       $('fModo').innerHTML = '<b style="color:#b45309">DADOS DA REGIÃO OFFLINE</b>';
       toast('Sem rede: usando a região salva neste aparelho.');
     } else if (window.DADOS_EMBUTIDOS){
@@ -1080,6 +1134,9 @@ async function carrega(){
   const sel = $('areaSel');
   for (const a of areasNomeadas){
     const o = document.createElement('option'); o.value = a.nome; o.textContent = a.nome; sel.appendChild(o);
+  }
+  for (const uf of [...new Set(glebasIndex.map(g => g.uf))].sort()){
+    const o = document.createElement('option'); o.value = uf; o.textContent = uf; $('glebaUf').appendChild(o);
   }
   mapSel = MapEngine($('mapSel'), {gps:true, toggleAreas:true, pin:()=>cad.coord, onTap: c => aplicaCoord(c,'tap')});
   mapFull = MapEngine($('mapFull'), {popups:true, statusbar:true, marcadores: () => pontos.filter(n=>ativos.has(n.properties.status))});
