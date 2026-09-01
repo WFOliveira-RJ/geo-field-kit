@@ -959,6 +959,7 @@ function cepMsg(cls, html){ const m = $('cepMsg'); m.className = 'msg ' + cls; m
 async function buscaCepOnline(dig, fmtCep){
   cepMsg('', 'Buscando online…');
   let addr = null;   // {rua, cidade, uf, prov:[lon,lat]|null}
+  let inexistente = false;   // distingue "CEP não existe" de "serviço fora do ar"
   try{
     const r = await fetch('https://brasilapi.com.br/api/cep/v2/' + dig);
     if (r.ok){
@@ -967,7 +968,7 @@ async function buscaCepOnline(dig, fmtCep){
       addr = { rua: j.street || '', bairro: j.neighborhood || '', cidade: j.city, uf: j.state,
                prov: (co && co.latitude && co.longitude)
                  ? [parseFloat(co.longitude), parseFloat(co.latitude)] : null };
-    }
+    } else if (r.status === 404) inexistente = true;
   }catch(_){}
   if (!addr){
     try{
@@ -975,10 +976,16 @@ async function buscaCepOnline(dig, fmtCep){
       if (r.ok){
         const j = await r.json();
         if (!j.erro) addr = { rua: j.logradouro || '', bairro: j.bairro || '', cidade: j.localidade, uf: j.uf, prov: null };
+        else inexistente = true;
       }
     }catch(_){}
   }
-  if (!addr){ cepMsg('erro', `✕ CEP ${fmtCep}: sem resposta dos serviços online.`); return false; }
+  if (!addr){
+    cepMsg('erro', inexistente
+      ? `✕ CEP ${fmtCep} não existe nas bases de CEP (BrasilAPI/ViaCEP) — confira os dígitos.`
+      : `✕ CEP ${fmtCep}: sem resposta dos serviços online.`);
+    return false;
+  }
 
   // 1º) geocodificação do LOGRADOURO (OSM/Nominatim) — precisão de rua de verdade.
   // Duas tentativas: consulta estruturada e, se falhar, busca livre com o bairro
