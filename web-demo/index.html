@@ -336,6 +336,22 @@ let satOn = true;   // basemap satélite ligado por padrão; cai para vetor se o
 let munOn = false;  // camada de limites municipais (API de Malhas IBGE v3, cache IndexedDB)
 let municipios = null;            // [{codarea, nome, bbox, rings}]
 let glebasIndex = [], glebasPoly = [];   // CNFP/SFB 2024 — glebas públicas federais (assets curados)
+// Polígonos por UF sob demanda: o pacote inicial traz uma UF de exemplo; ao escolher
+// outra UF na busca de glebas, o arquivo glebas-poly-<UF>.json é carregado na hora —
+// assim o destaque colorido do chip funciona em QUALQUER UF sem inflar o load inicial.
+const ufsPoly = new Set();
+async function carregaPolyUf(uf){
+  if (!uf || ufsPoly.has(uf)) return;
+  ufsPoly.add(uf);
+  try{
+    const r = await fetch('glebas-poly-' + uf + '.json');
+    if (!r.ok) throw 0;
+    const novos = await r.json();
+    const tem = new Set(glebasPoly.map(chaveGleba));
+    glebasPoly = glebasPoly.concat(novos.filter(g => !tem.has(chaveGleba(g))));
+    ENGINES.forEach(m => m.render());
+  }catch(_){ ufsPoly.delete(uf); }   // offline/indisponível: tenta de novo na próxima
+}
 let glebasSel = [];                      // seleção múltipla: [{g, cor}] — como no formulário real
 const PALETA_GLEBAS = ['#ffd166', '#06d6a0', '#4cc9f0', '#f28cb1', '#b5e48c', '#f8961e'];
 const chaveGleba = g => `${g.n}|${g.uf}|${g.m}`;
@@ -948,7 +964,7 @@ async function buscaCepOnline(dig, fmtCep){
     if (r.ok){
       const j = await r.json();
       const co = j.location && j.location.coordinates;
-      addr = { rua: j.street || '', cidade: j.city, uf: j.state,
+      addr = { rua: j.street || '', bairro: j.neighborhood || '', cidade: j.city, uf: j.state,
                prov: (co && co.latitude && co.longitude)
                  ? [parseFloat(co.longitude), parseFloat(co.latitude)] : null };
     }
@@ -958,15 +974,18 @@ async function buscaCepOnline(dig, fmtCep){
       const r = await fetch('https://viacep.com.br/ws/' + dig + '/json/');
       if (r.ok){
         const j = await r.json();
-        if (!j.erro) addr = { rua: j.logradouro || '', cidade: j.localidade, uf: j.uf, prov: null };
+        if (!j.erro) addr = { rua: j.logradouro || '', bairro: j.bairro || '', cidade: j.localidade, uf: j.uf, prov: null };
       }
     }catch(_){}
   }
   if (!addr){ cepMsg('erro', `✕ CEP ${fmtCep}: sem resposta dos serviços online.`); return false; }
 
-  // 1º) geocodificação do LOGRADOURO (OSM/Nominatim) — precisão de rua de verdade
+  // 1º) geocodificação do LOGRADOURO (OSM/Nominatim) — precisão de rua de verdade.
+  // Duas tentativas: consulta estruturada e, se falhar, busca livre com o bairro
+  // (cobre divergências de grafia entre a base de CEP e o OSM, ex.: "Dr." vs "Doutor").
   if (addr.rua){
-    const p = await nominatim({ street: addr.rua, city: addr.cidade, state: addr.uf });
+    const p = await nominatim({ street: addr.rua, city: addr.cidade, state: addr.uf })
+           || await nominatim({ q: `${addr.rua}, ${addr.bairro ? addr.bairro + ', ' : ''}${addr.cidade} - ${addr.uf}, Brasil` });
     if (p){
       aplicaCoord(p, 'cep'); mapSel.centraliza(p, 0.015);
       cepMsg('ok', `✓ CEP ${fmtCep} · ${addr.rua}, ${addr.cidade}-${addr.uf} · origem: CEP + OSM · precisão de logradouro`);
@@ -1050,6 +1069,7 @@ function montaGlebaSel(){
 }
 $('glebaUf').onchange = () => {
   const uf = $('glebaUf').value, mun = $('glebaMun');
+  carregaPolyUf(uf);                       // contornos da UF sob demanda
   mun.innerHTML = '<option value="">Município…</option>';
   const lista = glebasIndex.filter(g => g.uf === uf);
   for (const m of [...new Set(lista.map(g => g.m))].sort()){
@@ -1064,6 +1084,7 @@ $('glebaSel').onchange = () => {
   const g = glebasFiltradas[+$('glebaSel').value];
   $('glebaSel').value = '';
   if (!g) return;
+  carregaPolyUf(g.uf);
   if (!glebasSel.some(s => chaveGleba(s.g) === chaveGleba(g))){
     glebasSel.push({ g, cor: PALETA_GLEBAS[glebasSel.length % PALETA_GLEBAS.length] });
     renderGlebasSel();
@@ -1247,6 +1268,7 @@ async function carrega(){
       $('fModo').innerHTML = '<b style="color:#b45309">DADOS EMBUTIDOS</b>';
     } else { $('offInfo').textContent = 'Sem rede e sem região salva — baixe a região quando estiver online.'; return; }
   }
+  glebasPoly.forEach(g => ufsPoly.add(g.uf));   // UFs já cobertas pelo pacote inicial/offline
   // Domínio neutro da demo: tipos sintéticos para os pontos pré-existentes
   const TIPOS = ['Ponto d’água','Estrutura comunitária','Acesso / trilha','Área de uso coletivo'];
   pontos.forEach((p,i) => { if (!p.properties.tipo) p.properties.tipo = TIPOS[i % TIPOS.length]; });

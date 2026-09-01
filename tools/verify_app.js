@@ -190,6 +190,20 @@ const OUT = process.env.OUT_DIR || '/tmp/evid_app';
     return document.getElementById('areasChips').textContent;
   });
   ok(/CNFP\/SFB/.test(chipGleba), 'pin dentro de gleba ganha chip: ' + chipGleba.trim().slice(0, 60));
+
+  // UF sem polígono no pacote inicial (TO): a camada é carregada SOB DEMANDA
+  await page.selectOption('#glebaUf', 'TO');
+  await page.waitForTimeout(300);
+  await page.selectOption('#glebaSel', { index: 1 });
+  await page.waitForFunction(() => typeof glebasPoly !== 'undefined' &&
+    glebasPoly.some(g => g.uf === 'TO'), { timeout: 10000 });
+  await page.waitForTimeout(300);
+  const corTO = await page.evaluate(() => {
+    const sel = glebasSel[glebasSel.length - 1];
+    return document.querySelectorAll(`#mapSel svg path[stroke="${sel.cor}"]`).length;
+  });
+  ok(corTO > 0, `gleba de TO destacada com a cor do chip após carga sob demanda (${corTO} anéis)`);
+  await page.evaluate(() => { while (glebasSel.length > 1) glebasSel.pop(); renderGlebasSel(); ENGINES.forEach(m => m.render()); });
   // volta para a reserva para o restante do fluxo
   await page.click('#tabCep'); await page.fill('#cepIn', '');
   await page.fill('#fLat', '-22.392152'); await page.fill('#fLng', '-44.829687');

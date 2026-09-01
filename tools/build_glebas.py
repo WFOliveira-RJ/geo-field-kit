@@ -18,7 +18,7 @@ import struct
 import sys
 from pathlib import Path
 
-UFS_EXIBICAO = ['AC']               # UF de exibição (Acre: 134 glebas) — camada leve p/ demo
+UF_PACOTE_INICIAL = 'AC'            # UF embutida no pacote inicial (glebas-poly.json)
 MAX_PTS_ANEL = 80                   # decimação: máx. vértices por anel na exibição
 
 WEB = Path(__file__).resolve().parent.parent / "web-demo"
@@ -97,34 +97,42 @@ def main():
                 'cx': round(cx, 5), 'cy': round(cy, 5),
                 'ha': round(float(rec['area_ha'] or 0)),
             })
-            if rec['uf'] in UFS_EXIBICAO:
-                # descarta anéis-fiapo (diagonal < ~500 m) e mantém os 6 maiores por gleba
-                uteis = []
-                for a in aneis:
-                    xs = [p[0] for p in a]; ys = [p[1] for p in a]
-                    diag = max(xs) - min(xs) + max(ys) - min(ys)
-                    if diag >= 0.005:
-                        uteis.append((diag, a))
-                uteis.sort(reverse=True, key=lambda t: t[0])
-                if not uteis:
-                    continue
-                poligonos.append({
-                    'n': rec['nome'], 'uf': rec['uf'], 'm': rec['municipio'].title(),
-                    'bbox': [round(v, 4) for v in bbox],
-                    'aneis': [decima(a, MAX_PTS_ANEL) for _, a in uteis[:6]],
-                })
+            # TODAS as UFs ganham polígono de exibição (arquivos por UF, carga sob demanda):
+            # descarta anéis-fiapo (diagonal < ~500 m) e mantém os 6 maiores por gleba
+            uteis = []
+            for a in aneis:
+                xs = [p[0] for p in a]; ys = [p[1] for p in a]
+                diag = max(xs) - min(xs) + max(ys) - min(ys)
+                if diag >= 0.005:
+                    uteis.append((diag, a))
+            uteis.sort(reverse=True, key=lambda t: t[0])
+            if not uteis:
+                continue
+            poligonos.append({
+                'n': rec['nome'], 'uf': rec['uf'], 'm': rec['municipio'].title(),
+                'bbox': [round(v, 4) for v in bbox],
+                'aneis': [decima(a, MAX_PTS_ANEL) for _, a in uteis[:6]],
+            })
 
     indice.sort(key=lambda g: (g['uf'], g['m'], g['n']))
     (WEB / 'glebas-index.json').write_text(
         json.dumps(indice, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
-    (WEB / 'glebas-poly.json').write_text(
-        json.dumps(poligonos, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
 
     kb = lambda p: (WEB / p).stat().st_size / 1024
     ufs = sorted({g['uf'] for g in indice})
+    dump = lambda o: json.dumps(o, ensure_ascii=False, separators=(',', ':'))
+    # um arquivo por UF (carga sob demanda) + o pacote inicial com a UF de exemplo
+    for uf in ufs:
+        do_uf = [p for p in poligonos if p['uf'] == uf]
+        (WEB / f'glebas-poly-{uf}.json').write_text(dump(do_uf), encoding='utf-8')
+    inicial = [p for p in poligonos if p['uf'] == UF_PACOTE_INICIAL]
+    (WEB / 'glebas-poly.json').write_text(dump(inicial), encoding='utf-8')
+
     print(f'{len(indice)} glebas federais em {len(ufs)} UFs: {" ".join(ufs)}')
     print(f'glebas-index.json: {kb("glebas-index.json"):.0f} KB')
-    print(f'glebas-poly.json ({"/".join(UFS_EXIBICAO)}): {len(poligonos)} polígonos, {kb("glebas-poly.json"):.0f} KB')
+    print(f'glebas-poly.json (pacote inicial {UF_PACOTE_INICIAL}): {len(inicial)} polígonos, {kb("glebas-poly.json"):.0f} KB')
+    for uf in ufs:
+        print(f'  glebas-poly-{uf}.json: {kb(f"glebas-poly-{uf}.json"):.0f} KB')
 
 
 if __name__ == '__main__':
